@@ -511,7 +511,7 @@ def armar_tablero(st, pie="", ancho=ANCHO_MAX, alto=45):
     if len(textwrap.wrap(st.mensaje, ancho - 2)) > 2:
         msg[1] = recortar(msg[1] + " ...", ancho - 2)
     abajo = [_fila(" " + m, BG_HEADER, ancho, "izq", FG_WHITE + BOLD) for m in msg]
-    abajo.append(_fila(" " + pie, BG_HEADER, ancho, "izq", FG_CYAN + BOLD))
+    abajo.append(_fila(" " + recortar(pie, ancho - 2), BG_HEADER, ancho, "izq", FG_CYAN + BOLD))
 
     def ensamblar(cpu, quitar_sep):
         cuerpo = [x for x in resto if not (quitar_sep and isinstance(x, tuple))]
@@ -698,14 +698,123 @@ class Terminal:
         return "\n" if ch in ("\r", "\n") else ch.upper()
 
 
+# ==========================================
+# VOCES (reproduce archivos pregenerados sin bloquear el juego)
+# ==========================================
+CARPETA_VOCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "voces")
+CARPETA_DE = {"J": "vos", "C": "cpu"}
+
+
+def _buscar_reproductor():
+    """Primer reproductor disponible como lista de argumentos, o None."""
+    if sys.platform == "darwin" and shutil.which("afplay"):
+        return ["afplay"]
+    candidatos = [
+        ["pw-play"],
+        ["paplay"],
+        ["aplay", "-q"],
+        ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"],
+        ["mpv", "--no-video", "--really-quiet"],
+    ]
+    for c in candidatos:
+        if shutil.which(c[0]):
+            return c
+    return None
+
+
+class Voces:
+    """Cola de audios que suena en un hilo aparte: decir() vuelve al instante."""
+
+    MAX_EN_COLA = 6
+
+    def __init__(self, carpeta=CARPETA_VOCES, activa=True, reproductor="auto"):
+        import queue
+        self.carpeta = carpeta
+        self.activa = activa
+        self._cola = queue.Queue()
+        self._hilo = None
+        self._proc = None
+        self._windows = os.name == "nt"
+        self.reproductor = None
+        if not self._windows:
+            self.reproductor = _buscar_reproductor() if reproductor == "auto" else reproductor
+
+    @property
+    def disponible(self):
+        return self._windows or bool(self.reproductor)
+
+    def ruta(self, quien, clave):
+        return os.path.join(self.carpeta, CARPETA_DE.get(quien, "cpu"), clave + ".wav")
+
+    def decir(self, quien, clave):
+        if not (self.activa and self.disponible):
+            return
+        ruta = self.ruta(quien, clave)
+        if not os.path.isfile(ruta):
+            return
+        if self._cola.qsize() >= self.MAX_EN_COLA:
+            return              # no acumular voces atrasadas
+        self._cola.put(ruta)
+        if self._hilo is None:
+            import threading
+            self._hilo = threading.Thread(target=self._bucle, name="voces", daemon=True)
+            self._hilo.start()
+
+    def alternar(self):
+        self.activa = not self.activa
+        if not self.activa:
+            self.callar()
+        return self.activa
+
+    def callar(self):
+        import queue
+        try:
+            while True:
+                self._cola.get_nowait()
+        except queue.Empty:
+            pass
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+    def _bucle(self):
+        import subprocess
+        while True:
+            ruta = self._cola.get()
+            if not self.activa:
+                continue
+            try:
+                if self._windows:
+                    import winsound
+                    winsound.PlaySound(ruta, winsound.SND_FILENAME)
+                    continue
+                self._proc = subprocess.Popen(
+                    self.reproductor + [ruta], stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._proc.wait()
+            except Exception:
+                pass                # sin audio: en silencio
+            finally:
+                self._proc = None
+
+
 class Interfaz:
     """Une el estado del juego con la terminal."""
 
-    def __init__(self, terminal, estado):
+    def __init__(self, terminal, estado, voces=None):
         self.t = terminal
         self.st = estado
+        self.voces = voces
 
     def dibujar(self, pie=""):
+        if self.voces is not None:
+            estado = "sí" if self.voces.activa else "no"
+            if not self.voces.disponible:
+                estado = "sin reproductor"
+            pie = f"{pie}   [V] Voz: {estado}"
         cols, filas = self.t.tamano()
         frame = armar_tablero(self.st, pie, cols, filas)
         if frame is None:
@@ -721,6 +830,9 @@ class Interfaz:
             tecla = self.t.leer_tecla()
             if tecla == REDIBUJAR or not entra:
                 continue        # cambió el tamaño o la terminal es chica: redibujar
+            if tecla == "V" and self.voces is not None:
+                self.voces.alternar()
+                continue
             if validas is None:
                 return tecla
             if tecla in validas:
@@ -768,6 +880,23 @@ NUMEROS_TEXTO = {
     28: "veintiocho", 29: "veintinueve", 30: "treinta", 31: "treinta y uno",
     32: "treinta y dos", 33: "treinta y tres",
 }
+
+
+# Lo que dice cada voz (clave -> texto hablado). tools/generar_voces.py genera
+# assets/voces/<vos|cpu>/<clave>.wav a partir de esta tabla.
+FRASES = {
+    "envido": "¡Envido!",
+    "truco": "¡Truco!",
+    "quiero_retruco": "¡Quiero retruco!",
+    "quiero_vale_cuatro": "¡Quiero vale cuatro!",
+    "quiero": "¡Quiero!",
+    "no_quiero": "¡No quiero!",
+    "mazo": "Me voy al mazo.",
+    "son_buenas": "Son buenas.",
+}
+for _n, _t in NUMEROS_TEXTO.items():
+    FRASES[f"tengo_{_n}"] = f"Tengo {_t}."
+    FRASES[f"num_{_n}"] = f"¡{_t.capitalize()} son mejores!"
 
 
 class Evento:
@@ -1075,9 +1204,9 @@ def opciones_jugador(m):
             partes.append(f"[T] {CANTO_TRUCO[m.truco_pendiente[1] + 1].strip('¡!')}")
             teclas["T"] = "subir"
         if "envido" in acc:
-            partes.append("[E] El envido está primero")
+            partes.append("[E] Envido primero")
             teclas["E"] = "envido"
-        return "   ".join(partes), teclas
+        return "  ".join(partes), teclas
     cartas = [a for a in acc if a.startswith("jugar:")]
     for a in cartas:
         teclas[str(int(a.split(":")[1]) + 1)] = a
@@ -1096,7 +1225,7 @@ def opciones_jugador(m):
 def jugar_truco(terminal, rng=random, voces=None, meta=15):
     partida = Partida(meta)
     st = Estado()
-    ui = Interfaz(terminal, st)
+    ui = Interfaz(terminal, st, voces)
     mano = "J"
 
     while not partida.terminada():
@@ -1157,12 +1286,17 @@ def mostrar_resultado(partida, salida=sys.stdout):
     salida.flush()
 
 
-def main():
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(description="Truco argentino 1 vs CPU en la terminal.")
+    ap.add_argument("--sin-voz", action="store_true", help="no reproducir las voces de los cantos")
+    args = ap.parse_args(argv)
+    voces = Voces(activa=not args.sin_voz)
     terminal = Terminal()
     partida = None
     try:
         with terminal:
-            partida = jugar_truco(terminal)
+            partida = jugar_truco(terminal, voces=voces)
     except KeyboardInterrupt:
         print(f"{RESET}\n¡Gracias por jugar al Truco!")
         return
@@ -1170,6 +1304,7 @@ def main():
         print(f"{RESET}\nSe terminó la entrada. ¡Gracias por jugar al Truco!")
         return
     finally:
+        voces.callar()
         terminal.restaurar()
     if partida:
         mostrar_resultado(partida)

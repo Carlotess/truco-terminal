@@ -176,6 +176,68 @@ class TestGanadorDeMano(unittest.TestCase):
                 self.assertEqual(ganador_de_mano(rondas, mano), esperado)
 
 
+class TestVoces(unittest.TestCase):
+    def test_hay_un_audio_por_frase_y_por_voz(self):
+        for carpeta in ("vos", "cpu"):
+            for clave in truco.FRASES:
+                ruta = os.path.join(truco.CARPETA_VOCES, carpeta, clave + ".wav")
+                self.assertTrue(os.path.isfile(ruta), ruta)
+
+    def test_todas_las_voces_del_motor_tienen_frase(self):
+        claves = set(truco.VOZ_TRUCO.values()) | {"envido", "quiero", "no_quiero", "mazo", "son_buenas"}
+        claves |= {f"tengo_{n}" for n in truco.NUMEROS_TEXTO} | {f"num_{n}" for n in truco.NUMEROS_TEXTO}
+        self.assertLessEqual(claves, set(truco.FRASES))
+
+    def test_assets_livianos(self):
+        total = sum(os.path.getsize(os.path.join(r, f))
+                    for r, _, fs in os.walk(truco.CARPETA_VOCES) for f in fs)
+        self.assertLess(total, 5 * 1024 * 1024)
+
+    def test_decir_no_bloquea_y_callar_corta(self):
+        lento = [sys.executable, "-c", "import time; time.sleep(3)"]
+        v = truco.Voces(reproductor=lento)
+        t0 = time.perf_counter()
+        for _ in range(3):
+            v.decir("C", "truco")
+        self.assertLess(time.perf_counter() - t0, 0.05)
+        time.sleep(0.3)
+        self.assertIsNotNone(v._proc)
+        v.alternar()                     # silenciar: vacía la cola y corta lo que suena
+        time.sleep(0.3)
+        self.assertIsNone(v._proc)
+        self.assertFalse(v.activa)
+
+    def test_sin_reproductor_o_sin_archivo_en_silencio(self):
+        v = truco.Voces(reproductor=None)
+        if os.name != "nt":
+            self.assertFalse(v.disponible)
+        v.decir("J", "envido")           # no hace nada ni falla
+        v2 = truco.Voces(carpeta="/no/existe", reproductor=["true"])
+        v2.decir("J", "envido")
+        self.assertIsNone(v2._hilo)
+
+    def test_la_partida_llama_a_las_voces_con_la_voz_de_cada_uno(self):
+        dichas = []
+
+        class Falsa:
+            activa = True
+            disponible = True
+
+            def decir(self, quien, clave):
+                dichas.append((quien, clave))
+
+            def alternar(self):
+                self.activa = not self.activa
+
+        rng = random.Random(7)
+        teclas = "".join(rng.choice("123SNETMV") + "\n" for _ in range(20000))
+        out = io.StringIO()
+        truco.jugar_truco(Terminal(io.StringIO(teclas), out), random.Random(4), voces=Falsa())
+        self.assertTrue(dichas)
+        self.assertTrue({q for q, _ in dichas} <= {"J", "C"})
+        self.assertIn("[V] Voz:", quitar_ansi(out.getvalue()))
+
+
 class TestPartidaNoInteractiva(unittest.TestCase):
     def test_partida_completa_rapida_y_sin_sleep(self):
         rng = random.Random(1234)
