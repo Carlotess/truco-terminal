@@ -13,20 +13,23 @@ import truco as t  # noqa: E402
 
 
 def frame_ejemplo():
+    """Un momento real del motor: la CPU contestó 'quiero retruco' y te toca responder."""
+    p = t.Partida()
+    p.puntos = {"J": 7, "C": 9}
+    C = t.Carta
+    m = t.ManoTruco(p, "C", [C(1, "Espadas"), C(7, "Oros"), C(11, "Copas")],
+                    [C(3, "Bastos"), C(12, "Espadas"), C(4, "Oros")])
+    m.accion("C", "jugar:0")      # CPU: 3 de Bastos
+    m.accion("J", "jugar:2")      # vos: Caballo de Copas -> gana la CPU
+    m.accion("C", "jugar:0")      # CPU: Rey de Espadas
+    desde = len(m.eventos)
+    m.accion("J", "truco")
+    m.accion("C", "subir")        # ¡Quiero retruco!
     st = t.Estado()
-    st.pts_jug, st.pts_cpu = 7, 9
-    st.es_mano = False
-    st.num_ronda = 2
-    st.rondas = ["C"]
-    st.nivel_truco = 2
-    st.mano_cpu = [None, None]
-    st.mano_jug = [t.Carta(1, "Espadas"), t.Carta(11, "Copas"), t.Carta(5, "Oros")]
-    st.envido_jug = t.calcular_envido(st.mano_jug)
-    st.mesa_cpu = t.Carta(7, "Bastos")
-    st.mesa_jug = None
-    st.mensaje = "Quisiste el TRUCO: ahora se juegan 2 puntos. La CPU jugó 7 de Bastos."
-    pie = "Acciones:  [1-3] Jugar   [T] Retruco   [M] Mazo"
-    return t.armar_tablero(st, pie, t.ANCHO_MAX, 45)
+    t._vista(st, p, m)
+    st.mensaje = t._mensaje(m.eventos[desde - 1:])
+    pie, _ = t.opciones_jugador(m)
+    return t.armar_tablero(st, pie + "   [V] Voz: sí", t.ANCHO_MAX, 45)
 
 
 def tira_40():
