@@ -43,7 +43,7 @@
 
  CPU jugó Rey de Espadas.  Vos: ¡Truco!  CPU: ¡Quiero retruco!
 
- [S] Quiero  [N] No quiero  [T] Quiero vale cuatro   [V] Voz: sí
+ [S] Quiero  [N] No quiero  [T] Quiero vale cuatro   [V] voz sí
 
 === LAS 40 CARTAS ===
  ESPADAS

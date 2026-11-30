@@ -269,7 +269,7 @@ class TestVoces(unittest.TestCase):
         truco.jugar_truco(Terminal(io.StringIO(teclas), out), random.Random(4), voces=Falsa())
         self.assertTrue(dichas)
         self.assertTrue({q for q, _ in dichas} <= {"J", "C"})
-        self.assertIn("[V] Voz:", quitar_ansi(out.getvalue()))
+        self.assertIn("[V] voz", quitar_ansi(out.getvalue()))
 
 
 class TestPartidaNoInteractiva(unittest.TestCase):

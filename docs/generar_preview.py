@@ -29,7 +29,7 @@ def frame_ejemplo():
     t._vista(st, p, m)
     st.mensaje = t._mensaje(m.eventos[desde - 1:])
     pie, _ = t.opciones_jugador(m)
-    return t.armar_tablero(st, pie + "   [V] Voz: sí", t.ANCHO_MAX, 45)
+    return t.armar_tablero(st, pie + "   [V] voz sí", t.ANCHO_MAX, 45)
 
 
 def tira_40():
