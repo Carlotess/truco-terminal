@@ -179,7 +179,7 @@ class TestGanadorDeMano(unittest.TestCase):
 class TestPartidaNoInteractiva(unittest.TestCase):
     def test_partida_completa_rapida_y_sin_sleep(self):
         rng = random.Random(1234)
-        teclas = "".join(rng.choice("1231SNEMT") + "\n" for _ in range(20000))
+        teclas = "".join(rng.choice("1231SNEMTX") + "\n" for _ in range(20000))
         terminal = Terminal(io.StringIO(teclas), io.StringIO())
         self.assertFalse(terminal.interactiva)
         original = time.sleep
@@ -190,7 +190,7 @@ class TestPartidaNoInteractiva(unittest.TestCase):
             dur = time.perf_counter() - t0
         finally:
             time.sleep = original
-        self.assertTrue(st.pts_jug >= 15 or st.pts_cpu >= 15)
+        self.assertTrue(st.terminada())
         self.assertLess(dur, 5)
 
 
