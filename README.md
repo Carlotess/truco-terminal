@@ -46,20 +46,28 @@ reproductor disponible (pw-play, paplay, aplay, ffplay, mpv; afplay en macOS;
 winsound en Windows), en un hilo aparte. Para regenerarlos ver
 `tools/generar_voces.py`.
 
-## Prototipo: cartas con imágenes (todavía no integrado)
+## Cartas con imágenes
 
 ```sh
-python3 proto/cartas_imagen.py               # detecta: kitty (ghostty) > sixel (foot) > bloques
-python3 proto/cartas_imagen.py --modo bloques # kitty | sixel | bloques | ascii
-python3 proto/cartas_imagen.py --medir        # tiempos por frame
+python3 truco.py                  # detecta: kitty (ghostty) > sixel (foot) > bloques > ascii
+python3 truco.py --cartas bloques # forzar: auto | kitty | sixel | bloques | ascii
 ```
 
-Usa la baraja **Heraclio Fournier 1878** (dominio público, ver
-`assets/cartas/LICENCIA.md`), preparada una sola vez con Pillow por
-`tools/preparar_cartas.py` en `assets/cartas/fournier.dat`; el prototipo es Python
-estándar. Sixel se codifica en Python puro y se guarda en `~/.cache/truco/sixel/`.
-Capturas: `docs/proto_A_sixel_foot.png`, `docs/proto_A_kitty_ghostty.png`,
-`docs/proto_B_bloques_*.png`, `docs/proto_C_ascii_foot.png`.
+En partida, `[C]` rota entre los modos que la terminal soporta. Dentro de tmux, screen
+o por SSH no se intentan imágenes: usa bloques (cuartos de bloque en truecolor). Las
+cartas se achican según el tamaño de la ventana; si no entran, se usa el tablero de
+texto compacto. La carta que ganó la ronda lleva marco dorado y la etiqueta "▲ GANA".
+
+Las imágenes son de la baraja **Heraclio Fournier 1878** (dominio público, ver
+`assets/cartas/LICENCIA.md`), preparadas una sola vez con Pillow por
+`tools/preparar_cartas.py` en `assets/cartas/fournier.dat`; el juego es Python
+estándar (`cartas_imagen.py`). El Sixel se codifica en Python puro en segundo plano
+(mientras tanto la carta se ve en bloques) y se guarda en `~/.cache/truco/sixel/`.
+
+Capturas reales (semilla 4: reparto, mesa con la ronda resuelta y fin de mano):
+`docs/juego_foot_*.png` (sixel) y `docs/juego_ghostty_*.png` (kitty). Se regeneran
+con `tools/robot_partida.py` desde la terminal a capturar (ver su ayuda).
+Para medir tiempos: `TRUCO_MEDIR=/tmp/frames.log python3 truco.py`.
 
 ## Vistas previas
 
