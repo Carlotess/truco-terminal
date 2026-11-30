@@ -195,7 +195,7 @@ class TestVoces(unittest.TestCase):
 
     def test_decir_no_bloquea_y_callar_corta(self):
         lento = [sys.executable, "-c", "import time; time.sleep(3)"]
-        v = truco.Voces(reproductor=lento)
+        v = truco.Voces(reproductor=lento, log=None)
         t0 = time.perf_counter()
         for _ in range(3):
             v.decir("C", "truco")
@@ -207,12 +207,46 @@ class TestVoces(unittest.TestCase):
         self.assertIsNone(v._proc)
         self.assertFalse(v.activa)
 
+    def test_tanda_con_silencio_de_cola(self):
+        import tempfile
+        import wave
+        rutas = [os.path.join(truco.CARPETA_VOCES, "vos", "envido.wav"),
+                 os.path.join(truco.CARPETA_VOCES, "cpu", "quiero.wav")]
+        durs = []
+        for r in rutas:
+            with wave.open(r) as w:
+                durs.append(w.getnframes() / w.getframerate())
+        with tempfile.TemporaryDirectory() as d:
+            salida = os.path.join(d, "t.wav")
+            util, total = truco.armar_tanda(rutas, salida, silencio_ini=0.15, pausa=0.15, cola=1.2)
+            with wave.open(salida) as w:
+                real = w.getnframes() / w.getframerate()
+        self.assertAlmostEqual(util, sum(durs) + 0.15, delta=0.01)
+        self.assertAlmostEqual(total, util + 1.35, delta=0.01)
+        self.assertAlmostEqual(real, total, delta=0.01)
+
+    def test_cantos_seguidos_suenan_en_una_sola_tanda(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            registro = os.path.join(d, "reg.txt")
+            espia = [sys.executable, "-c",
+                     "import sys, wave; w = wave.open(sys.argv[1]); "
+                     f"open({registro!r}, 'a').write('%.2f\\n' % (w.getnframes() / w.getframerate()))"]
+            v = truco.Voces(reproductor=espia, log=None, cola=1.2)
+            for q, k in (("J", "envido"), ("C", "quiero"), ("C", "tengo_28"), ("J", "son_buenas")):
+                v.decir(q, k)
+            time.sleep(0.2)
+            v.esperar(5)
+            lineas = open(registro).read().split()
+        self.assertEqual(len(lineas), 1, lineas)          # una sola tanda, sin pisarse
+        self.assertGreater(float(lineas[0]), 1.2 + 4 * 0.3)
+
     def test_sin_reproductor_o_sin_archivo_en_silencio(self):
-        v = truco.Voces(reproductor=None)
+        v = truco.Voces(reproductor=None, log=None)
         if os.name != "nt":
             self.assertFalse(v.disponible)
         v.decir("J", "envido")           # no hace nada ni falla
-        v2 = truco.Voces(carpeta="/no/existe", reproductor=["true"])
+        v2 = truco.Voces(carpeta="/no/existe", reproductor=["true"], log=None)
         v2.decir("J", "envido")
         self.assertIsNone(v2._hilo)
 

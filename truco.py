@@ -701,59 +701,156 @@ class Terminal:
 # ==========================================
 # VOCES (reproduce archivos pregenerados sin bloquear el juego)
 # ==========================================
+# Problema conocido: con salidas de audio que tienen buffer grande (por ejemplo un
+# sink de red de PulseAudio/PipeWire), cuando el
+# reproductor termina se descarta lo que todavía no salió por los parlantes: los clips de
+# menos de ~0,8 s no se oyen y los más largos pierden el final. Por eso cada tanda de
+# cantos se reproduce como UN solo WAV con silencio al principio y una cola de silencio
+# al final (TRUCO_VOZ_COLA segundos, 1.2 por defecto) que "empuja" el audio real.
 CARPETA_VOCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "voces")
 CARPETA_DE = {"J": "vos", "C": "cpu"}
+CARPETA_CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "truco")
+LOG_VOCES = os.path.join(CARPETA_CACHE, "voces.log")
 
 
-def _buscar_reproductor():
+def _float_env(nombre, defecto):
+    try:
+        return max(0.0, float(os.environ.get(nombre, defecto)))
+    except ValueError:
+        return defecto
+
+
+REPRODUCTORES = {
+    "pw-play": ["pw-play"],
+    "paplay": ["paplay"],
+    "aplay": ["aplay", "-q"],
+    "ffplay": ["ffplay", "-nodisp", "-autoexit", "-loglevel", "error"],
+    "mpv": ["mpv", "--no-video", "--really-quiet"],
+    "afplay": ["afplay"],
+}
+
+
+def _buscar_reproductor(preferido=None):
     """Primer reproductor disponible como lista de argumentos, o None."""
-    if sys.platform == "darwin" and shutil.which("afplay"):
-        return ["afplay"]
-    candidatos = [
-        ["pw-play"],
-        ["paplay"],
-        ["aplay", "-q"],
-        ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"],
-        ["mpv", "--no-video", "--really-quiet"],
-    ]
-    for c in candidatos:
-        if shutil.which(c[0]):
-            return c
+    orden = ["pw-play", "paplay", "aplay", "ffplay", "mpv"]
+    if sys.platform == "darwin":
+        orden.insert(0, "afplay")
+    if preferido:
+        orden = [preferido]
+    for nombre in orden:
+        cmd = REPRODUCTORES.get(nombre, [nombre])
+        if shutil.which(cmd[0]):
+            return list(cmd)
     return None
 
 
+def _leer_wav(ruta):
+    import wave
+    with wave.open(ruta, "rb") as w:
+        return (w.getnchannels(), w.getsampwidth(), w.getframerate()), w.readframes(w.getnframes())
+
+
+def armar_tanda(rutas, ruta_salida, silencio_ini=0.15, pausa=0.15, cola=1.2):
+    """Une varios WAV (mismo formato) en uno, con silencios. Devuelve la duración del audio
+    útil y la total, en segundos."""
+    import wave
+    params = None
+    partes = []
+    for r in rutas:
+        p, datos = _leer_wav(r)
+        if params is None:
+            params = p
+        elif p != params:
+            continue            # formato distinto: no se mezcla (no debería pasar)
+        partes.append(datos)
+    if params is None:
+        raise ValueError("sin audios")
+    canales, ancho, tasa = params
+    bloque = canales * ancho
+
+    def silencio(seg):
+        return b"\x00" * (int(tasa * seg) * bloque)
+
+    cuerpo = silencio(pausa).join(partes)
+    with wave.open(ruta_salida, "wb") as w:
+        w.setnchannels(canales)
+        w.setsampwidth(ancho)
+        w.setframerate(tasa)
+        w.writeframes(silencio(silencio_ini) + cuerpo + silencio(cola))
+    util = len(cuerpo) / (bloque * tasa)
+    return util, util + silencio_ini + cola
+
+
 class Voces:
-    """Cola de audios que suena en un hilo aparte: decir() vuelve al instante."""
+    """Cola de cantos que suena en un hilo aparte: decir() vuelve al instante.
 
-    MAX_EN_COLA = 6
+    Los cantos que llegan juntos (ej. "¡Envido!" "¡Quiero!" "Tengo 28." "Son buenas.")
+    se reproducen en una sola tanda, en orden, sin pisarse.
+    """
 
-    def __init__(self, carpeta=CARPETA_VOCES, activa=True, reproductor="auto"):
+    MAX_EN_COLA = 8
+
+    def __init__(self, carpeta=CARPETA_VOCES, activa=True, reproductor="auto",
+                 cola=None, log=LOG_VOCES, registrar_todo=False):
         import queue
+        import threading
         self.carpeta = carpeta
         self.activa = activa
+        self.cola_silencio = _float_env("TRUCO_VOZ_COLA", 1.2) if cola is None else cola
+        self.log = log
+        self.registrar_todo = registrar_todo
         self._cola = queue.Queue()
         self._hilo = None
         self._proc = None
+        self._ocupado = threading.Event()
         self._windows = os.name == "nt"
         self.reproductor = None
         if not self._windows:
-            self.reproductor = _buscar_reproductor() if reproductor == "auto" else reproductor
+            if reproductor == "auto":
+                self.reproductor = _buscar_reproductor()
+            elif isinstance(reproductor, str):
+                self.reproductor = _buscar_reproductor(reproductor)
+            else:
+                self.reproductor = reproductor
 
     @property
     def disponible(self):
         return self._windows or bool(self.reproductor)
 
+    @property
+    def nombre_reproductor(self):
+        if self._windows:
+            return "winsound"
+        return " ".join(self.reproductor) if self.reproductor else "(ninguno)"
+
     def ruta(self, quien, clave):
         return os.path.join(self.carpeta, CARPETA_DE.get(quien, "cpu"), clave + ".wav")
 
+    # --- registro ---
+    def anotar(self, texto):
+        if not self.log:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.log), exist_ok=True)
+            if os.path.exists(self.log) and os.path.getsize(self.log) > 256 * 1024:
+                os.replace(self.log, self.log + ".1")
+            import time
+            with open(self.log, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + texto + "\n")
+        except OSError:
+            pass
+
+    # --- API del juego ---
     def decir(self, quien, clave):
         if not (self.activa and self.disponible):
             return
         ruta = self.ruta(quien, clave)
         if not os.path.isfile(ruta):
+            self.anotar(f"FALTA {ruta}")
             return
         if self._cola.qsize() >= self.MAX_EN_COLA:
-            return              # no acumular voces atrasadas
+            self.anotar(f"DESCARTADO (cola llena) {ruta}")
+            return
         self._cola.put(ruta)
         if self._hilo is None:
             import threading
@@ -780,25 +877,144 @@ class Voces:
             except OSError:
                 pass
 
-    def _bucle(self):
+    def esperar(self, maximo=5.0):
+        """Espera (como mucho `maximo` s) a que terminen de sonar los cantos pendientes."""
+        import time
+        fin = time.monotonic() + maximo
+        while time.monotonic() < fin and (not self._cola.empty() or self._ocupado.is_set()):
+            time.sleep(0.05)
+
+    # --- reproducción ---
+    def reproducir(self, rutas):
+        """Reproduce `rutas` como una tanda y espera a que termine.
+
+        Devuelve (código, mensaje de error, duración útil, duración total)."""
         import subprocess
-        while True:
-            ruta = self._cola.get()
-            if not self.activa:
-                continue
+        import tempfile
+        os.makedirs(CARPETA_CACHE, exist_ok=True)
+        fd, tanda = tempfile.mkstemp(prefix="tanda-", suffix=".wav", dir=CARPETA_CACHE)
+        os.close(fd)
+        try:
+            util, total = armar_tanda(rutas, tanda, cola=self.cola_silencio)
+            if self._windows:
+                import winsound
+                winsound.PlaySound(tanda, winsound.SND_FILENAME)
+                return 0, "", util, total
+            self._proc = subprocess.Popen(
+                self.reproductor + [tanda], stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                start_new_session=True)       # fuera del grupo de la terminal: sin SIGINT/SIGWINCH
+            _, err = self._proc.communicate()
+            return self._proc.returncode, err.decode("utf-8", "replace").strip(), util, total
+        finally:
+            self._proc = None
             try:
-                if self._windows:
-                    import winsound
-                    winsound.PlaySound(ruta, winsound.SND_FILENAME)
+                os.unlink(tanda)
+            except OSError:
+                pass
+
+    def _bucle(self):
+        import queue
+        while True:
+            rutas = [self._cola.get()]
+            self._ocupado.set()
+            try:
+                while True:                    # juntar lo que llegó en la misma jugada
+                    try:
+                        rutas.append(self._cola.get(timeout=0.06))
+                    except queue.Empty:
+                        break
+                if not self.activa:
                     continue
-                self._proc = subprocess.Popen(
-                    self.reproductor + [ruta], stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                self._proc.wait()
-            except Exception:
-                pass                # sin audio: en silencio
+                nombres = ", ".join(os.path.relpath(r, self.carpeta) for r in rutas)
+                try:
+                    rc, err, util, total = self.reproducir(rutas)
+                except Exception as e:     # noqa: BLE001 - el audio nunca rompe el juego
+                    self.anotar(f"ERROR {type(e).__name__}: {e} [{nombres}]")
+                    continue
+                if rc not in (0, None) and rc >= 0:
+                    self.anotar(f"ERROR {self.nombre_reproductor} rc={rc} [{nombres}] {err}")
+                elif self.registrar_todo:
+                    self.anotar(f"ok {self.nombre_reproductor} rc={rc} [{nombres}] "
+                                f"{util:.2f}s de voz + {total - util:.2f}s de silencio")
             finally:
-                self._proc = None
+                self._ocupado.clear()
+
+
+def _salida_de_audio():
+    """Descripción de la salida por defecto (PulseAudio/PipeWire), si se puede saber."""
+    import subprocess
+    if not shutil.which("pactl"):
+        return ""
+    try:
+        sink = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True,
+                              timeout=2).stdout.strip()
+        modulos = subprocess.run(["pactl", "list", "short", "modules"], capture_output=True,
+                                 text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    texto = f"salida por defecto: {sink or '?'}"
+    for linea in modulos.splitlines():
+        if "module-tunnel-sink" in linea and sink and sink in linea:
+            texto += f"  (sink de red: {linea.split(None, 2)[-1].strip()})"
+    return texto
+
+
+def probar_voces(voces, todas=False, salida=sys.stdout):
+    """--probar-voces: reproduce cada canto en orden, mostrando texto, archivo y reproductor."""
+    import time
+    claves = ["envido", "truco", "quiero_retruco", "quiero_vale_cuatro", "quiero",
+              "no_quiero", "mazo", "son_buenas", "tengo_28", "num_33", "tengo_7", "num_20"]
+    if todas:
+        claves = claves + [k for k in sorted(FRASES) if k not in claves]
+    p = lambda t="": (salida.write(t + "\n"), salida.flush())  # noqa: E731
+    p(f"{BOLD}Prueba de voces del truco{RESET}")
+    p(f"  reproductor: {voces.nombre_reproductor}")
+    p(f"  cola de silencio: {voces.cola_silencio:.2f} s (TRUCO_VOZ_COLA)")
+    info = _salida_de_audio()
+    if info:
+        p(f"  {info}")
+    for var in ("XDG_RUNTIME_DIR", "PIPEWIRE_RUNTIME_DIR", "PULSE_SERVER"):
+        p(f"  {var}={os.environ.get(var, '(no definida)')}")
+    p(f"  log: {voces.log}")
+    p()
+    if not voces.disponible:
+        p(f"{FG_RED}No hay reproductor de audio (pw-play, paplay, aplay, ffplay o mpv).{RESET}")
+        voces.anotar("PRUEBA sin reproductor disponible")
+        return 1
+    voces.anotar(f"PRUEBA inicio: reproductor={voces.nombre_reproductor} cola={voces.cola_silencio}s {info}")
+    fallos = 0
+    total = len(claves) * 2
+    n = 0
+    for quien, carpeta in (("J", "vos"), ("C", "cpu")):
+        for clave in claves:
+            n += 1
+            ruta = voces.ruta(quien, clave)
+            rel = os.path.relpath(ruta, os.path.dirname(voces.carpeta))
+            p(f"[{n:3}/{total}] {carpeta:3}  {FRASES.get(clave, '?'):32} {rel}")
+            if not os.path.isfile(ruta):
+                p(f"        {FG_RED}FALTA el archivo{RESET}")
+                voces.anotar(f"PRUEBA FALTA {ruta}")
+                fallos += 1
+                continue
+            t0 = time.monotonic()
+            try:
+                rc, err, util, dur = voces.reproducir([ruta])
+            except Exception as e:  # noqa: BLE001
+                rc, err, util, dur = -1, f"{type(e).__name__}: {e}", 0, 0
+            tardo = time.monotonic() - t0
+            ok = rc == 0
+            fallos += not ok
+            estado = f"{FG_GREEN}ok{RESET}" if ok else f"{FG_RED}FALLÓ rc={rc}{RESET}"
+            p(f"        {estado}  voz {util:.2f}s, reproductor vivo {tardo:.2f}s"
+              + (f"  {err}" if err else ""))
+            voces.anotar(f"PRUEBA {'ok' if ok else 'ERROR'} {carpeta}/{clave}.wav rc={rc} "
+                         f"voz={util:.2f}s vivo={tardo:.2f}s {err}")
+    p()
+    p(f"Listo: {total - fallos}/{total} sin error del reproductor. "
+      "Si alguno no se oyó, o se oyó cortado, anotá su número.")
+    p(f"Detalle en {voces.log}")
+    return 1 if fallos else 0
 
 
 class Interfaz:
@@ -1290,25 +1506,39 @@ def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description="Truco argentino 1 vs CPU en la terminal.")
     ap.add_argument("--sin-voz", action="store_true", help="no reproducir las voces de los cantos")
+    ap.add_argument("--probar-voces", nargs="?", const="cantos", choices=["cantos", "todas"],
+                    help="reproducir cada canto en orden y dejar un log en " + LOG_VOCES)
+    ap.add_argument("--reproductor", choices=sorted(REPRODUCTORES),
+                    help="forzar un reproductor de audio")
     args = ap.parse_args(argv)
-    voces = Voces(activa=not args.sin_voz)
+    reproductor = args.reproductor or "auto"
+    if args.probar_voces:
+        voces = Voces(reproductor=reproductor, registrar_todo=True)
+        try:
+            return probar_voces(voces, todas=args.probar_voces == "todas")
+        except KeyboardInterrupt:
+            voces.callar()
+            print(f"{RESET}\nPrueba interrumpida.")
+            return 130
+    voces = Voces(activa=not args.sin_voz, reproductor=reproductor)
     terminal = Terminal()
     partida = None
     try:
         with terminal:
             partida = jugar_truco(terminal, voces=voces)
     except KeyboardInterrupt:
+        voces.callar()
         print(f"{RESET}\n¡Gracias por jugar al Truco!")
-        return
+        return 0
     except FinEntrada:
         print(f"{RESET}\nSe terminó la entrada. ¡Gracias por jugar al Truco!")
-        return
     finally:
-        voces.callar()
         terminal.restaurar()
     if partida:
         mostrar_resultado(partida)
+    voces.esperar(5)        # que termine de sonar el último canto
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
