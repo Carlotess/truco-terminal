@@ -38,8 +38,10 @@ red con buffer grande se puede alargar la cola de silencio: `TRUCO_VOZ_COLA=2 py
 
 ## Voces
 
-`assets/voces/vos/` (Piper `es_AR-daniela-high`) y `assets/voces/cpu/`
-(`es_MX-ald-medium`), WAV 16 kHz mono. El juego solo reproduce archivos con el primer
+`assets/voces/vos/` (Piper `es_MX-claude-high`, aguda) y `assets/voces/cpu/`
+(`es_ES-davefx-medium`, grave), WAV 16 kHz mono. Se eligieron transcribiendo cada audio
+con Whisper: 99 de 104 frases se entienden (con las voces anteriores, `es_AR-daniela-high`
+y `es_MX-ald-medium`, eran 68 de 104). El juego solo reproduce archivos con el primer
 reproductor disponible (pw-play, paplay, aplay, ffplay, mpv; afplay en macOS;
 winsound en Windows), en un hilo aparte. Para regenerarlos ver
 `tools/generar_voces.py`.
