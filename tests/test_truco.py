@@ -65,6 +65,53 @@ class TestCartas(unittest.TestCase):
                 self.assertEqual(arte.count(pip), n, f"{n} de {palo}")
 
 
+class TestCartasRonda2(unittest.TestCase):
+    def interior(self, carta):
+        """Las CARTA_ALTO-2 filas interiores, sin ANSI ni marco."""
+        return [quitar_ansi(l)[1:-1] for l in render_carta(carta)[1:-1]]
+
+    def test_esquinas_no_se_superponen_con_el_dibujo(self):
+        for c in TODAS:
+            pip = truco.PIP[c.palo]
+            filas = self.interior(c)
+            sup, arte, inf = filas[0], filas[1:-1], filas[-1]
+            num = str(c.numero)
+            # las filas de esquina solo tienen el número y el símbolo del palo
+            self.assertEqual(sup.split(), [num, pip], c)
+            self.assertEqual(inf.split(), [pip, num], c)
+            self.assertTrue(sup.startswith(" " + num) and sup.endswith(pip + " "), c)
+            # el dibujo no toca el marco (margen de 1 columna)
+            for f in arte:
+                self.assertEqual((f[0], f[-1]), (" ", " "), f"{c}: {f!r}")
+            if c.numero in (10, 11, 12):
+                # las figuras no repiten el símbolo de la esquina pegado al dibujo
+                self.assertNotIn(pip, "\n".join(arte), c)
+            else:
+                # cada pip está separado por espacios de cualquier otro trazo
+                for f in arte:
+                    i = f.find(pip)
+                    while i != -1:
+                        self.assertEqual(f[i - 1], " ", f"{c}: {f!r}")
+                        self.assertEqual(f[i + len(pip)], " ", f"{c}: {f!r}")
+                        i = f.find(pip, i + 1)
+
+    def test_figuras_llevan_el_objeto_de_su_palo(self):
+        for n in (10, 11, 12):
+            dibujos = {tuple(truco.arte_carta(n, p)) for p in PALOS}
+            self.assertEqual(len(dibujos), 4, f"la figura {n} se repite entre palos")
+            for p in PALOS:
+                arte = "\n".join(truco.arte_carta(n, p))
+                for linea in truco.OBJETOS[p][1]:
+                    self.assertIn(linea.strip(), arte, (n, p))
+
+    def test_cartas_bravas_con_marco_dorado(self):
+        bravas = {(1, "Espadas"), (1, "Bastos"), (7, "Espadas"), (7, "Oros")}
+        for c in TODAS:
+            r = render_carta(c)
+            dorada = r[0].startswith(truco.BG_ORO) and quitar_ansi(r[0])[0] == "╔"
+            self.assertEqual(dorada, (c.numero, c.palo) in bravas, c)
+
+
 class TestTablero(unittest.TestCase):
     def estado(self):
         st = Estado()

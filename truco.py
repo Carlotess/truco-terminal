@@ -29,6 +29,8 @@ FG_CYAN = "\033[38;5;51m"
 FG_GRAY = "\033[38;5;250m"
 FG_BACK = "\033[38;5;117m"
 FG_MARCO = "\033[38;5;94m"      # Marco marrón de la carta
+BG_ORO = "\033[48;5;178m"        # Marco dorado de las cartas bravas
+FG_MARCO_BRAVA = "\033[38;5;52m"  # Líneas del marco bravo (granate oscuro)
 
 # Colores por palo (todos con contraste >= 4.5:1 sobre el marfil 230)
 COLOR_PALO = {
@@ -160,7 +162,7 @@ DISPOSICION = {
     7: {0: "ID", 2: "C", 4: "ID", 6: "ID"},
 }
 
-# Anchos (1): dibujos grandes y distintivos. {P} no se usa aquí.
+# Anchos (1): dibujos grandes y distintivos.
 ANCHOS = {
     "Espadas": [
         "/\\",
@@ -200,48 +202,60 @@ ANCHOS = {
     ],
 }
 
-# Figuras: sota (10), caballo (11), rey (12). {P} es el pip del palo.
-# Cada bloque conserva su alineación relativa y se centra entero.
-FIGURAS = {
-    10: [
-        "  .~~~.    ",
-        "  (o o)    ",
-        "   \\-/     ",
-        " /|___|\\ {P}",
-        "  |   |    ",
-        "  |_|_|    ",
-        "   SOTA    ",
-    ],
-    11: [
-        "    (o) {P}",
-        "    /|/    ",
-        " ,__/_|__. ",
-        "(_  ___  /o>",
-        "  ||   ||  ",
-        "  ^^   ^^  ",
-        "  CABALLO  ",
-    ],
-    12: [
-        "  |\\/\\/\\|  ",
-        "  |_____|  ",
-        "  (o   o)  ",
-        "   \\|||/   ",
-        "{P} /|  |\\  ",
-        "   /____\\  ",
-        "    REY    ",
-    ],
+# Figuras: sota (10), caballo (11), rey (12).
+# Cada figura es un cuerpo de 9 columnas (filas 0-5) que extiende el brazo
+# hacia la derecha y sostiene el objeto de su palo (5 columnas + 1 de margen). La fila 6
+# lleva el nombre. El pip de la esquina nunca se repite dentro del dibujo.
+CUERPOS = {
+    10: (3, [                # (fila del brazo, líneas)
+        "   .~~.  ",
+        "  (o o)  ",
+        "   \\-/   ",
+        "  /|=|\\__",
+        "   |=|   ",
+        "   / \\   ",
+    ]),
+    11: (1, [
+        "    (o)  ",
+        "    /|\\__",
+        "  _/_|_\\ ",
+        " <o\\____)",
+        "   || || ",
+        "   ^^ ^^ ",
+    ]),
+    12: (3, [
+        "  |\\/\\/| ",
+        "  (o o)  ",
+        "  \\|||/  ",
+        "  /|=|\\__",
+        "  || ||  ",
+        "  /___\\  ",
+    ]),
+}
+NOMBRE_FIGURA = {10: "SOTA", 11: "CABALLO", 12: "REY"}
+
+# Objeto que sostiene cada figura: (fila por donde se agarra, líneas de 5 cols)
+OBJETOS = {
+    "Espadas": (3, ["  ^  ", "  |  ", "  |  ", "-=+=-", "  o  "]),
+    "Bastos":  (3, [" .-. ", "(o o)", " \\o/ ", " |o| ", " | | ", " '-' "]),
+    "Oros":    (1, [" .-. ", "( @ )", " '-' "]),
+    "Copas":   (2, ["\\~~~/", " \\ / ", "  Y  ", " _|_ "]),
 }
 
+# Cartas bravas: llevan marco doble dorado.
+BRAVAS = {(1, "Espadas"), (1, "Bastos"), (7, "Espadas"), (7, "Oros")}
 
-def _centrar_bloque(lineas, ancho=INTERIOR):
-    """Centra un bloque de líneas como unidad (mantiene la alineación interna)."""
-    lineas = [l.rstrip() for l in lineas]
-    # quitar el margen izquierdo común
-    margen = min((len(l) - len(l.lstrip()) for l in lineas if l.strip()), default=0)
-    lineas = [l[margen:] for l in lineas]
-    ancho_bloque = max(ancho_visible(l) for l in lineas)
-    izq = (ancho - ancho_bloque) // 2
-    return [rellenar(" " * izq + l, ancho) for l in lineas]
+
+def figura(numero, palo):
+    fila_brazo, cuerpo = CUERPOS[numero]
+    agarre, objeto = OBJETOS[palo]
+    desde = min(max(0, fila_brazo - agarre), len(cuerpo) - len(objeto))
+    filas = []
+    for f, linea in enumerate(cuerpo):
+        o = f - desde
+        filas.append(linea + (objeto[o] if 0 <= o < len(objeto) else " " * 5) + " ")
+    filas.append(NOMBRE_FIGURA[numero].center(INTERIOR))
+    return filas
 
 
 def _centrar_cada(lineas, ancho=INTERIOR):
@@ -253,9 +267,8 @@ def arte_carta(numero, palo):
     pip = PIP[palo]
     if numero == 1:
         return _centrar_cada(ANCHOS[palo])
-    if numero in FIGURAS:
-        bloque = [l.replace("{P}", pip) for l in FIGURAS[numero]]
-        return _centrar_bloque(bloque)
+    if numero in CUERPOS:
+        return figura(numero, palo)
     filas = []
     disposicion = DISPOSICION[numero]
     for f in range(FILAS_ARTE):
@@ -303,6 +316,12 @@ def render_carta(carta, oculta=False, vacia=False):
 
     fg = COLOR_PALO[carta.palo]
     marco = BG_CARD + FG_MARCO
+    v = "│"
+    if (carta.numero, carta.palo) in BRAVAS:
+        marco = BG_ORO + FG_MARCO_BRAVA + BOLD
+        v = "║"
+        borde_sup = "╔" + "═" * INTERIOR + "╗"
+        borde_inf = "╚" + "═" * INTERIOR + "╝"
     tinta = BG_CARD + fg + BOLD
     num = _etiqueta(carta.numero)
     pip = PIP[carta.palo]
@@ -311,7 +330,7 @@ def render_carta(carta, oculta=False, vacia=False):
     arte = arte_carta(carta.numero, carta.palo)
     lineas = [f"{marco}{borde_sup}{RESET}"]
     for interior in [sup] + arte + [inf]:
-        lineas.append(f"{marco}│{tinta}{interior}{RESET}{marco}│{RESET}")
+        lineas.append(f"{marco}{v}{RESET}{tinta}{interior}{RESET}{marco}{v}{RESET}")
     lineas.append(f"{marco}{borde_inf}{RESET}")
     return lineas
 
@@ -536,6 +555,9 @@ class FinEntrada(Exception):
     """stdin se terminó (modo no interactivo)."""
 
 
+REDIBUJAR = "\x00REDIBUJAR"   # "tecla" especial: la terminal cambió de tamaño
+
+
 class Terminal:
     def __init__(self, entrada=None, salida=None):
         self.entrada = entrada or sys.stdin
@@ -546,6 +568,8 @@ class Terminal:
             self.interactiva = False
         self._termios_prev = None
         self._activa = False
+        self._aviso_r = self._aviso_w = None   # self-pipe para SIGWINCH
+        self._sigwinch_prev = None
 
     # --- ciclo de vida ---
     def __enter__(self):
@@ -561,6 +585,7 @@ class Terminal:
                     tty.setcbreak(fd)
                 except Exception:
                     self._termios_prev = None
+                self._instalar_sigwinch()
             self.salida.write("\033[?1049h\033[?25l\033[H\033[2J")
             self.salida.flush()
             self._activa = True
@@ -570,7 +595,38 @@ class Terminal:
         self.restaurar()
         return False
 
+    def _instalar_sigwinch(self):
+        """Al cambiar el tamaño, despierta a leer_tecla() para redibujar."""
+        import signal
+        if not hasattr(signal, "SIGWINCH"):
+            return
+        try:
+            self._aviso_r, self._aviso_w = os.pipe()
+            os.set_blocking(self._aviso_r, False)
+            os.set_blocking(self._aviso_w, False)
+
+            def _al_redimensionar(signum, frame):
+                try:
+                    os.write(self._aviso_w, b"w")
+                except OSError:
+                    pass
+
+            self._sigwinch_prev = signal.signal(signal.SIGWINCH, _al_redimensionar)
+        except (OSError, ValueError):   # ValueError: no estamos en el hilo principal
+            self._aviso_r = self._aviso_w = None
+
     def restaurar(self):
+        if self._sigwinch_prev is not None:
+            import signal
+            signal.signal(signal.SIGWINCH, self._sigwinch_prev)
+            self._sigwinch_prev = None
+        for fd in (self._aviso_r, self._aviso_w):
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        self._aviso_r = self._aviso_w = None
         if self._termios_prev is not None:
             import termios
             try:
@@ -620,7 +676,18 @@ class Terminal:
             if ch == "\x03":
                 raise KeyboardInterrupt
             return "\n" if ch == "\r" else ch.upper()
-        datos = os.read(self.entrada.fileno(), 32).decode("utf-8", "ignore")
+        fd = self.entrada.fileno()
+        if self._aviso_r is not None:
+            import select
+            listos, _, _ = select.select([fd, self._aviso_r], [], [])
+            if self._aviso_r in listos:
+                try:
+                    while os.read(self._aviso_r, 64):
+                        pass
+                except (BlockingIOError, OSError):
+                    pass
+                return REDIBUJAR
+        datos = os.read(fd, 32).decode("utf-8", "ignore")
         if not datos:
             raise FinEntrada()
         if datos.startswith("\x1b"):     # flechas y otras secuencias: ignorar
@@ -650,8 +717,8 @@ class Interfaz:
         while True:
             entra = self.dibujar(pie)
             tecla = self.t.leer_tecla()
-            if not entra:
-                continue        # la terminal es chica: redibujar tras la tecla
+            if tecla == REDIBUJAR or not entra:
+                continue        # cambió el tamaño o la terminal es chica: redibujar
             if validas is None:
                 return tecla
             if tecla in validas:
