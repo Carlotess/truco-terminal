@@ -10,14 +10,14 @@ Se corre una sola vez, con Pillow (en un venv aparte, nunca en el sistema):
 Commons sin el prefijo ni la referencia: "bateko ezpata.png", "txota kopa.png",
 "Atzealdea.png" (dorso), etc. (ver assets/cartas/LICENCIA.md).
 
-El juego y el prototipo leen el .dat con Python estándar (zlib + json), sin Pillow:
+El juego (cartas_imagen.py) lee el .dat con Python estándar (zlib + json), sin Pillow:
 
     [4 bytes: largo del encabezado, big endian][encabezado JSON][bloques zlib]
 
 Encabezado: {"paleta": [[r,g,b], ...],            # paleta común (modo imagen)
              "imagen": {"ancho": W, "alto": H},   # píxeles indexados por carta
-             "bloques": {"ancho": w, "alto": h},  # RGB chico para medios bloques
-             "cartas": {"1E": {"imagen": [ofs, largo], "bloques": [ofs, largo]}, ...}}
+             "base": {"ancho": w, "alto": h},     # RGB reducido (Lanczos) para el modo bloques
+             "cartas": {"1E": {"imagen": [ofs, largo], "base": [ofs, largo]}, ...}}
 Claves de carta: número + inicial del palo (E, B, O, C), y "dorso".
 """
 import argparse
@@ -33,7 +33,7 @@ NUMEROS = {"bateko": 1, "biko": 2, "hiruko": 3, "lauko": 4, "bosteko": 5, "seiko
            "zazpiko": 7, "txota": 10, "zaldi": 11, "errege": 12}
 PALOS = {"ezpata": "E", "bastoia": "B", "urrea": "O", "kopa": "C"}
 IMAGEN = (200, 316)     # base para sixel / kitty (se escala en tiempo de ejecución)
-BLOQUES = (18, 28)      # 18 columnas x 14 filas de medios bloques
+BASE = (72, 114)        # RGB para el modo bloques: el juego lo reduce al tamaño de la carta
 COLORES = 64
 
 
@@ -81,17 +81,17 @@ def main():
     for clave, img in grandes.items():
         indexada = img.quantize(palette=pal_img, dither=Image.FLOYDSTEINBERG)
         datos = zlib.compress(indexada.tobytes(), 9)
-        chica = cartas[clave].resize(BLOQUES, Image.BOX).convert("RGB")
+        chica = cartas[clave].resize(BASE, Image.LANCZOS).convert("RGB")
         datos_b = zlib.compress(chica.tobytes(), 9)
         indice[clave] = {"imagen": [len(blobs), len(datos)],
-                         "bloques": [len(blobs) + len(datos), len(datos_b)]}
+                         "base": [len(blobs) + len(datos), len(datos_b)]}
         blobs += datos + datos_b
 
     encabezado = json.dumps({
         "fuente": "Heraclio Fournier, Vitoria, 1878 (Wikimedia Commons, dominio público)",
         "paleta": paleta,
         "imagen": {"ancho": IMAGEN[0], "alto": IMAGEN[1]},
-        "bloques": {"ancho": BLOQUES[0], "alto": BLOQUES[1]},
+        "base": {"ancho": BASE[0], "alto": BASE[1]},
         "cartas": indice,
     }, separators=(",", ":")).encode()
     os.makedirs(os.path.dirname(args.salida), exist_ok=True)
