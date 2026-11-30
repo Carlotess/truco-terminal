@@ -8,6 +8,10 @@ python3 truco.py --sin-voz  # sin voces (o tecla [V] durante la partida)
 python3 -m unittest discover -s tests
 ```
 
+Si algo captura la salida estándar (un pipe o un hook del shell) pero la entrada sigue
+siendo la terminal, el juego se dibuja en `/dev/tty`. `--salida-tty` o `TRUCO_SALIDA_TTY=1`
+lo fuerzan; `TRUCO_SALIDA_TTY=0` lo desactiva (en Windows no aplica).
+
 Teclas (sin Enter): `1-3` jugar carta, `E` envido, `T` truco/retruco/vale cuatro,
 `M` mazo; ante un canto `S` quiero, `N` no quiero, `T` quiero retruco / vale cuatro,
 `E` "el envido está primero"; `V` voz sí/no.

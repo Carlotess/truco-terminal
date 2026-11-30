@@ -717,6 +717,37 @@ class FinEntrada(Exception):
 REDIBUJAR = "\x00REDIBUJAR"   # "tecla" especial: la terminal cambió de tamaño
 
 
+def _entero_env(nombre):
+    try:
+        return max(0, int(os.environ.get(nombre, 0)))
+    except ValueError:
+        return 0
+
+
+def abrir_salida_tty(entrada=None, salida=None, forzar=False, ruta="/dev/tty"):
+    """La terminal abierta para escribir, si hay que dibujar ahí en vez de en stdout; si no, None.
+
+    Algunos hooks del shell capturan la salida de cada comando (`exec > >(tee ...)`): stdin
+    sigue siendo la terminal pero stdout es un pipe. En ese caso (stdin TTY y stdout no) se
+    dibuja en /dev/tty. TRUCO_SALIDA_TTY=1 lo fuerza (como --salida-tty) y =0 lo desactiva.
+    En Windows no se hace nada."""
+    entrada = entrada or sys.stdin
+    salida = salida or sys.stdout
+    pedido = os.environ.get("TRUCO_SALIDA_TTY", "")
+    if os.name == "nt" or (pedido == "0" and not forzar):
+        return None
+    if not (forzar or pedido == "1"):
+        try:
+            if not entrada.isatty() or salida.isatty():
+                return None
+        except (AttributeError, ValueError):
+            return None
+    try:
+        return open(ruta, "w", encoding="utf-8", errors="replace")
+    except OSError:             # sin terminal de control
+        return None
+
+
 class Terminal:
     def __init__(self, entrada=None, salida=None):
         self.entrada = entrada or sys.stdin
@@ -817,8 +848,14 @@ class Terminal:
     def tamano(self):
         if not self.interactiva:
             return ANCHO_MAX, 45
-        t = shutil.get_terminal_size((ANCHO_MAX, 45))
-        return t.columns, t.lines
+        # el tamaño se le pregunta a la terminal donde se dibuja (TIOCGWINSZ sobre ese fd):
+        # shutil.get_terminal_size mira stdout, que puede estar capturado
+        try:
+            real = os.get_terminal_size(self.salida.fileno())
+        except (AttributeError, ValueError, OSError):
+            real = shutil.get_terminal_size((ANCHO_MAX, 45))
+        cols, filas = (_entero_env("COLUMNS") or real.columns, _entero_env("LINES") or real.lines)
+        return cols or ANCHO_MAX, filas or 45
 
     def mostrar(self, lineas, antes="", despues=""):
         """Escribe el frame entero de una vez, en modo sincronizado (sin parpadeo):
@@ -1769,7 +1806,11 @@ def crear_motor(terminal, pedido="auto"):
 
 def main(argv=None):
     import argparse
-    ap = argparse.ArgumentParser(description="Truco argentino 1 vs CPU en la terminal.")
+    ap = argparse.ArgumentParser(
+        description="Truco argentino 1 vs CPU en la terminal.",
+        epilog="Si la salida estándar está capturada (un pipe, un hook del shell) pero la "
+               "entrada es la terminal, el juego se dibuja en /dev/tty. TRUCO_SALIDA_TTY=1 "
+               "fuerza /dev/tty (como --salida-tty); TRUCO_SALIDA_TTY=0 dibuja en stdout.")
     ap.add_argument("--sin-voz", action="store_true", help="no reproducir las voces de los cantos")
     ap.add_argument("--probar-voces", nargs="?", const="cantos", choices=["cantos", "todas"],
                     help="reproducir cada canto en orden y dejar un log en " + LOG_VOCES)
@@ -1777,6 +1818,8 @@ def main(argv=None):
                     help="forzar un reproductor de audio")
     ap.add_argument("--cartas", choices=["auto", "kitty", "sixel", "bloques", "ascii"], default="auto",
                     help="cómo dibujar las cartas (auto: kitty > sixel > bloques; [C] rota en partida)")
+    ap.add_argument("--salida-tty", action="store_true",
+                    help="dibujar el juego en /dev/tty aunque stdout parezca una terminal")
     ap.add_argument("--semilla", type=int, help="semilla del mazo (partidas reproducibles)")
     args = ap.parse_args(argv)
     reproductor = args.reproductor or "auto"
@@ -1789,25 +1832,34 @@ def main(argv=None):
             print(f"{RESET}\nPrueba interrumpida.")
             return 130
     voces = Voces(activa=not args.sin_voz, reproductor=reproductor)
-    terminal = Terminal()
+    tty_salida = abrir_salida_tty(forzar=args.salida_tty)
+    terminal = Terminal(salida=tty_salida)
+    salida = terminal.salida        # todo lo que escribe el juego va por acá
     partida = None
     try:
-        with terminal:
-            motor = crear_motor(terminal, args.cartas)
-            rng = random.Random(args.semilla) if args.semilla is not None else random
-            partida = jugar_truco(terminal, rng=rng, voces=voces, motor=motor)
-    except KeyboardInterrupt:
-        voces.callar()
-        print(f"{RESET}\n¡Gracias por jugar al Truco!")
+        try:
+            with terminal:
+                motor = crear_motor(terminal, args.cartas)
+                rng = random.Random(args.semilla) if args.semilla is not None else random
+                partida = jugar_truco(terminal, rng=rng, voces=voces, motor=motor)
+        except KeyboardInterrupt:
+            voces.callar()
+            print(f"{RESET}\n¡Gracias por jugar al Truco!", file=salida)
+            return 0
+        except FinEntrada:
+            print(f"{RESET}\nSe terminó la entrada. ¡Gracias por jugar al Truco!", file=salida)
+        finally:
+            terminal.restaurar()
+        if partida:
+            mostrar_resultado(partida, salida)
+        voces.esperar(5)        # que termine de sonar el último canto
         return 0
-    except FinEntrada:
-        print(f"{RESET}\nSe terminó la entrada. ¡Gracias por jugar al Truco!")
     finally:
-        terminal.restaurar()
-    if partida:
-        mostrar_resultado(partida)
-    voces.esperar(5)        # que termine de sonar el último canto
-    return 0
+        if tty_salida is not None:
+            try:
+                tty_salida.close()
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":
