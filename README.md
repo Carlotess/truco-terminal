@@ -12,6 +12,11 @@ Teclas (sin Enter): `1-3` jugar carta, `E` envido, `T` truco/retruco/vale cuatro
 `M` mazo; ante un canto `S` quiero, `N` no quiero, `T` quiero retruco / vale cuatro,
 `E` "el envido está primero"; `V` voz sí/no.
 
+Si las voces no se oyen o se cortan: `python3 truco.py --probar-voces` reproduce cada
+canto mostrando texto, archivo y reproductor, y deja el detalle en
+`~/.cache/truco/voces.log`. Si tu audio sale por un sink de
+red con buffer grande se puede alargar la cola de silencio: `TRUCO_VOZ_COLA=2 python3 truco.py`.
+
 ## Reglas implementadas
 
 - La mano alterna en cada reparto. La 1ª ronda la empieza el mano; las siguientes, el
@@ -38,6 +43,21 @@ Teclas (sin Enter): `1-3` jugar carta, `E` envido, `T` truco/retruco/vale cuatro
 reproductor disponible (pw-play, paplay, aplay, ffplay, mpv; afplay en macOS;
 winsound en Windows), en un hilo aparte. Para regenerarlos ver
 `tools/generar_voces.py`.
+
+## Prototipo: cartas con imágenes (todavía no integrado)
+
+```sh
+python3 proto/cartas_imagen.py               # detecta: kitty (ghostty) > sixel (foot) > bloques
+python3 proto/cartas_imagen.py --modo bloques # kitty | sixel | bloques | ascii
+python3 proto/cartas_imagen.py --medir        # tiempos por frame
+```
+
+Usa la baraja **Heraclio Fournier 1878** (dominio público, ver
+`assets/cartas/LICENCIA.md`), preparada una sola vez con Pillow por
+`tools/preparar_cartas.py` en `assets/cartas/fournier.dat`; el prototipo es Python
+estándar. Sixel se codifica en Python puro y se guarda en `~/.cache/truco/sixel/`.
+Capturas: `docs/proto_A_sixel_foot.png`, `docs/proto_A_kitty_ghostty.png`,
+`docs/proto_B_bloques_*.png`, `docs/proto_C_ascii_foot.png`.
 
 ## Vistas previas
 
