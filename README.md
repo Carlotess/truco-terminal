@@ -2,11 +2,12 @@
 
 **In English:** *Truco argentino* (the classic Argentine trick-taking card game), 1 player vs
 CPU, in your terminal. Plain Python 3.8+ with no dependencies, real 1878 Spanish deck
-images (kitty graphics protocol or Sixel, with a block/ASCII fallback) and spoken calls.
+images (kitty graphics protocol or Sixel, with a block/ASCII fallback) spoken calls
+and card sound effects.
 Game UI and docs are in Spanish. Run it with `python3 truco.py`. MIT licensed.
 
 Truco argentino 1 vs CPU en la terminal, con cartas de la baraja Fournier de 1878, cantos
-hablados y anotador de fósforos. Python estándar, sin dependencias.
+hablados, sonido de naipes y anotador de fósforos. Python estándar, sin dependencias.
 
 ![Mesa con una ronda resuelta, cartas dibujadas en ghostty](docs/juego_ghostty_mesa.png)
 
@@ -15,7 +16,7 @@ hablados y anotador de fósforos. Python estándar, sin dependencias.
 - Python 3.8 o más nuevo. No hace falta instalar ningún paquete.
 - Una terminal con colores. Para ver las cartas como imagen, ver
   [Terminales](#terminales).
-- Para las voces (opcional), algún reproductor: `pw-play`, `paplay`, `aplay`, `ffplay` o
+- Para el sonido (opcional), algún reproductor: `pw-play`, `paplay`, `aplay`, `ffplay` o
   `mpv` en Linux; `afplay` en macOS; en Windows se usa `winsound`.
 
 Está probado en Linux, en foot y ghostty. En macOS y Windows debería andar, pero no se probó.
@@ -40,7 +41,7 @@ Gana el primero que llega a 30 puntos (15 malas y 15 buenas). Para una partida c
 | `T` | Truco; ante un canto, quiero retruco / quiero vale cuatro |
 | `S` / `N` | Quiero / no quiero |
 | `M` | Irse al mazo |
-| `V` | Voz sí / no |
+| `V` | Sonido: todo → solo efectos → nada |
 | `C` | Cambiar el modo de las cartas |
 | `Ctrl+C` | Salir |
 
@@ -50,11 +51,23 @@ Gana el primero que llega a 30 puntos (15 malas y 15 buenas). Para una partida c
 |---|---|
 | `--cartas auto\|kitty\|sixel\|bloques\|ascii` | Cómo dibujar las cartas (por defecto `auto`) |
 | `--a 30\|15` | A cuántos puntos es la partida (por defecto 30) |
-| `--sin-voz` | Sin cantos hablados |
-| `--probar-voces [cantos\|todas]` | Reproduce los cantos uno por uno y sale |
+| `--sin-voz` | Sin cantos hablados (las cartas siguen sonando) |
+| `--sin-efectos` | Sin sonido de cartas |
+| `--probar-voces [cantos\|todas]` | Reproduce los cantos y los efectos uno por uno y sale |
 | `--reproductor <nombre>` | Forzar un reproductor de audio |
 | `--salida-tty` | Dibujar en `/dev/tty` |
 | `--semilla N` | Mazo reproducible: la misma semilla reparte lo mismo |
+
+## Sonido
+
+Cada carta que llega a la mesa, tuya o de la CPU, suena con un desliz de naipe (cuatro
+variantes que se alternan al azar), y al repartir suena el mazo. Los efectos salen por un
+canal aparte, así que no cortan ni demoran los cantos. La CPU espera medio segundo antes de
+tirar su carta para que se vean y se oigan llegar por separado. En Windows, `winsound` no
+mezcla: si hay un canto sonando, el efecto se omite.
+
+`[V]` rota entre todo, solo efectos y nada. Con `--sin-voz` se arranca en "solo efectos";
+con `--sin-efectos`, `[V]` prende y apaga las voces. `--sin-voz --sin-efectos` es silencio.
 
 ## Anotador
 
@@ -100,7 +113,7 @@ lo fuerzan; `TRUCO_SALIDA_TTY=0` lo desactiva (en Windows no aplica).
 ## Problemas de audio
 
 `python3 truco.py --probar-voces` reproduce cada canto mostrando texto, archivo y
-reproductor, y deja el detalle en `~/.cache/truco/voces.log`. Si tu audio sale por un sink
+reproductor (los efectos de cartas, al final), y deja el detalle en `~/.cache/truco/voces.log`. Si tu audio sale por un sink
 de red con buffer grande y los cantos se cortan, alargá la cola de silencio:
 `TRUCO_VOZ_COLA=2 python3 truco.py`.
 
@@ -132,11 +145,11 @@ dos contra dos ni en red.
 
 | Archivo | Qué es |
 |---|---|
-| `truco.py` | Juego: reglas (`ManoTruco`), CPU, tablero, teclado y voces |
+| `truco.py` | Juego: reglas (`ManoTruco`), CPU, tablero, teclado, voces y efectos |
 | `anotador.py` | Anotador de fósforos: panel lateral y versión compacta |
 | `cartas_imagen.py` | Cartas y fósforos como imagen: kitty, Sixel y bloques |
 | `tests/` | Tests con `unittest` |
-| `tools/` | Generación de cartas y voces, y robot de capturas |
+| `tools/` | Generación de cartas, voces y efectos, y robot de capturas |
 
 ### Tests
 
@@ -168,6 +181,14 @@ mkdir -p /tmp/piper-voces && (cd /tmp/piper-voces && \
 Requiere `ffmpeg`. `--verificar` es opcional: transcribe cada audio con Whisper y repite las
 tomas que no se entienden.
 
+### Regenerar los efectos
+
+```sh
+python3 tools/generar_efectos.py
+```
+
+Son sintéticos (ruido filtrado), sin dependencias y con semilla fija.
+
 ### Capturas y vistas previas
 
 `docs/juego_*.png` son capturas reales (semilla 4) hechas con `tools/robot_partida.py`
@@ -189,5 +210,7 @@ Para proponer cambios, ver [CONTRIBUTING.md](CONTRIBUTING.md).
   "Vos" usa `es_ES-sharvard-medium`, entrenada con *The Sharvard Corpus* (**CC BY 3.0**);
   la CPU usa `es_ES-davefx-medium` (**CC0**). Los audios no quedan bajo MIT: ver
   [`assets/voces/LICENCIA.md`](assets/voces/LICENCIA.md).
+- **Efectos de cartas:** sintetizados con `tools/generar_efectos.py`, bajo MIT. Ver
+  [`assets/efectos/LICENCIA.md`](assets/efectos/LICENCIA.md).
 - Piper (GPL-3.0 en sus versiones actuales) y los modelos de voz solo se usan para generar
   los audios con `tools/generar_voces.py`; no se redistribuyen ni hacen falta para jugar.

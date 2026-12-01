@@ -1139,6 +1139,10 @@ class Voces:
         return self._windows or bool(self.reproductor)
 
     @property
+    def ocupado(self):
+        return self._ocupado.is_set()
+
+    @property
     def nombre_reproductor(self):
         if self._windows:
             return "winsound"
@@ -1262,6 +1266,143 @@ class Voces:
                 self._ocupado.clear()
 
 
+# ==========================================
+# EFECTOS DE NAIPES (deslices y reparto)
+# ==========================================
+# Van por un canal aparte de las voces: cada efecto lanza su propio reproductor en un hilo,
+# así suena justo cuando aparece la carta, sin esperar la tanda de cantos ni cortarla (el
+# servidor de audio mezcla los dos). Llevan la misma cola de silencio que las voces.
+CARPETA_EFECTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "efectos")
+DESLICES = ("desliz_1", "desliz_2", "desliz_3", "desliz_4")
+REPARTO = "reparto"
+PAUSA_CARTA = 0.55      # entre una carta y la siguiente de la CPU, para verlas llegar
+PAUSA_REPARTO = 0.95    # después de repartir, antes de que la CPU juegue
+
+
+class Efectos:
+    """Sonidos cortos de cartas. desliz() y repartir() vuelven al instante."""
+
+    MAX_A_LA_VEZ = 4
+
+    def __init__(self, voces, activos=True, carpeta=CARPETA_EFECTOS, rng=None):
+        self.voces = voces              # de acá salen el reproductor, la cola y el log
+        self.activos = activos
+        self.deshabilitados = not activos       # --sin-efectos: [V] no los vuelve a prender
+        self.carpeta = carpeta
+        self._rng = rng or random.Random()      # propio: no altera el mazo con --semilla
+        self._ultimo = None
+        self._hilos = []
+        self._procs = set()
+
+    def ruta(self, nombre):
+        return os.path.join(self.carpeta, nombre + ".wav")
+
+    def elegir(self):
+        """Una variante de desliz al azar, distinta de la anterior."""
+        self._ultimo = self._rng.choice([d for d in DESLICES if d != self._ultimo])
+        return self._ultimo
+
+    def desliz(self):
+        if self.activos:
+            self.sonar(self.elegir())
+
+    def repartir(self):
+        if self.activos:
+            self.sonar(REPARTO)
+
+    def sonar(self, nombre):
+        import threading
+        v = self.voces
+        ruta = self.ruta(nombre)
+        self._hilos = [h for h in self._hilos if h.is_alive()]
+        if not v.disponible or len(self._hilos) >= self.MAX_A_LA_VEZ:
+            return
+        if not os.path.isfile(ruta):
+            v.anotar(f"FALTA {ruta}")
+            return
+        h = threading.Thread(target=self._tocar, args=(ruta,), name="efecto", daemon=True)
+        self._hilos.append(h)
+        h.start()
+
+    def reproducir(self, nombre):
+        """Reproduce `nombre` y espera. Devuelve lo mismo que Voces.reproducir()."""
+        return self._reproducir(self.ruta(nombre))
+
+    def _reproducir(self, ruta):
+        import subprocess
+        import tempfile
+        v = self.voces
+        if v._windows:
+            import winsound
+            # winsound no mezcla: si hay un canto sonando, el efecto se omite
+            if not v.ocupado:
+                winsound.PlaySound(ruta, winsound.SND_FILENAME | winsound.SND_ASYNC)
+            return 0, "", 0.0, 0.0
+        os.makedirs(CARPETA_CACHE, exist_ok=True)
+        fd, tanda = tempfile.mkstemp(prefix="efecto-", suffix=".wav", dir=CARPETA_CACHE)
+        os.close(fd)
+        proc = None
+        try:
+            util, total = armar_tanda([ruta], tanda, silencio_ini=0.03, cola=v.cola_silencio)
+            proc = subprocess.Popen(
+                v.reproductor + [tanda], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE, start_new_session=True)
+            self._procs.add(proc)
+            _, err = proc.communicate()
+            return proc.returncode, err.decode("utf-8", "replace").strip(), util, total
+        finally:
+            self._procs.discard(proc)
+            try:
+                os.unlink(tanda)
+            except OSError:
+                pass
+
+    def _tocar(self, ruta):
+        v = self.voces
+        try:
+            rc, err, _, _ = self._reproducir(ruta)
+        except Exception as e:      # noqa: BLE001 - el audio nunca rompe el juego
+            v.anotar(f"ERROR {type(e).__name__}: {e} [{os.path.basename(ruta)}]")
+            return
+        if rc not in (0, None) and rc >= 0:
+            v.anotar(f"ERROR {v.nombre_reproductor} rc={rc} [{os.path.basename(ruta)}] {err}")
+
+    def callar(self):
+        for proc in list(self._procs):
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+
+    def esperar(self, maximo=3.0):
+        fin = time.monotonic() + maximo
+        for h in list(self._hilos):
+            h.join(max(0.0, fin - time.monotonic()))
+
+
+def rotar_sonido(voces, efectos):
+    """La tecla [V]: todo -> solo efectos -> nada -> todo. Con --sin-efectos: voz sí / no."""
+    if efectos is None or efectos.deshabilitados:
+        voces.alternar()
+    elif voces.activa:
+        voces.alternar()            # solo efectos
+        efectos.activos = True
+    elif efectos.activos:
+        efectos.activos = False     # nada
+        efectos.callar()
+    else:
+        voces.alternar()            # todo
+        efectos.activos = True
+
+
+def nombre_sonido(voces, efectos):
+    fx = efectos is not None and efectos.activos
+    if voces.activa:
+        return "todo" if fx else "voz"
+    return "efectos" if fx else "nada"
+
+
 def _salida_de_audio():
     """Descripción de la salida por defecto (PulseAudio/PipeWire), si se puede saber."""
     import subprocess
@@ -1281,8 +1422,9 @@ def _salida_de_audio():
     return texto
 
 
-def probar_voces(voces, todas=False, salida=sys.stdout):
-    """--probar-voces: reproduce cada canto en orden, mostrando texto, archivo y reproductor."""
+def probar_voces(voces, todas=False, salida=sys.stdout, efectos=None):
+    """--probar-voces: reproduce cada canto en orden, mostrando texto, archivo y reproductor,
+    y al final los efectos de cartas."""
     import time
     claves = ["envido", "truco", "quiero_retruco", "quiero_vale_cuatro", "quiero",
               "no_quiero", "mazo", "son_buenas", "tengo_28", "num_33", "tengo_7", "num_20"]
@@ -1331,6 +1473,19 @@ def probar_voces(voces, todas=False, salida=sys.stdout):
               + (f"  {err}" if err else ""))
             voces.anotar(f"PRUEBA {'ok' if ok else 'ERROR'} {carpeta}/{clave}.wav rc={rc} "
                          f"voz={util:.2f}s vivo={tardo:.2f}s {err}")
+    if efectos is not None:
+        p()
+        p("Efectos de cartas:")
+        for nombre in DESLICES + (REPARTO,):
+            total += 1
+            try:
+                rc, err, util, _ = efectos.reproducir(nombre)
+            except Exception as e:  # noqa: BLE001
+                rc, err, util = -1, f"{type(e).__name__}: {e}", 0
+            fallos += rc != 0
+            estado = f"{FG_GREEN}ok{RESET}" if rc == 0 else f"{FG_RED}FALLÓ rc={rc}{RESET}"
+            p(f"  {nombre:10} {estado}  {util:.2f}s" + (f"  {err}" if err else ""))
+            voces.anotar(f"PRUEBA {'ok' if rc == 0 else 'ERROR'} efectos/{nombre}.wav rc={rc} {err}")
     p()
     p(f"Listo: {total - fallos}/{total} sin error del reproductor. "
       "Si alguno no se oyó, o se oyó cortado, anotá su número.")
@@ -1341,7 +1496,8 @@ def probar_voces(voces, todas=False, salida=sys.stdout):
 class Interfaz:
     """Une el estado del juego con la terminal."""
 
-    def __init__(self, terminal, estado, voces=None, motor=None):
+    def __init__(self, terminal, estado, voces=None, motor=None, efectos=None):
+        self.efectos = efectos
         self.t = terminal
         self.st = estado
         self.voces = voces
@@ -1366,10 +1522,10 @@ class Interfaz:
             self.vistos = (self.st.pts_jug, self.st.pts_cpu)
         self.st.prev_jug, self.st.prev_cpu = self.vistos
         if self.voces is not None:
-            estado = "sí" if self.voces.activa else "no"
+            estado = nombre_sonido(self.voces, self.efectos)
             if not self.voces.disponible:
                 estado = "sin reproductor"
-            pie = f"{pie}   [V] voz {estado}"
+            pie = f"{pie}  [V] sonido {estado}"
         modo = self.motor.modo if self.motor else "ascii"
         if self.motor:
             pie = f"{pie}  [C] cartas {modo}"
@@ -1429,7 +1585,7 @@ class Interfaz:
                 continue        # cambió el tamaño, llegó una imagen o la terminal es chica
             self._t_tecla = time.perf_counter()
             if tecla == "V" and self.voces is not None:
-                self.voces.alternar()
+                rotar_sonido(self.voces, self.efectos)
                 continue
             if tecla == "C" and self.motor is not None:
                 self.motor.rotar()
@@ -1503,7 +1659,8 @@ for _n, _t in NUMEROS_TEXTO.items():
 class Evento:
     """Algo que pasó en la mano: texto para la barra y, si corresponde, una voz."""
 
-    def __init__(self, quien, texto, voz=None):
+    def __init__(self, quien, texto, voz=None, carta=False):
+        self.carta = carta      # True: una carta llegó a la mesa
         self.quien = quien      # "J", "C" o None (anuncio del juego)
         self.texto = texto
         self.voz = voz          # clave del audio en assets/voces/<voz>/<clave>.wav
@@ -1616,8 +1773,8 @@ class ManoTruco:
         else:
             self._responder_truco(q, a)
 
-    def _ev(self, quien, texto, voz=None):
-        self.eventos.append(Evento(quien, texto, voz))
+    def _ev(self, quien, texto, voz=None, carta=False):
+        self.eventos.append(Evento(quien, texto, voz, carta))
 
     def _sumar(self, q, n):
         self.partida.puntos[q] += n
@@ -1688,7 +1845,8 @@ class ManoTruco:
         carta = self.cartas[q].pop(i)
         baza = self.bazas[-1]
         baza[q] = carta
-        self._ev(q, f"{QUIEN[q]} jugó {carta.nombre_corto()}." if q == "C" else f"Jugaste {carta.nombre_corto()}.")
+        self._ev(q, f"{QUIEN[q]} jugó {carta.nombre_corto()}." if q == "C" else f"Jugaste {carta.nombre_corto()}.",
+                 carta=True)
         if OTRO[q] not in baza:
             self.turno = OTRO[q]
             return
@@ -1835,13 +1993,20 @@ def opciones_jugador(m):
     return "  ".join(partes), teclas
 
 
-def jugar_truco(terminal, rng=random, voces=None, meta=META, motor=None, puntos=(0, 0)):
+def jugar_truco(terminal, rng=random, voces=None, meta=META, motor=None, puntos=(0, 0),
+                 efectos=None):
     partida = Partida(meta)
     partida.puntos["J"], partida.puntos["C"] = puntos
     st = Estado()
-    ui = Interfaz(terminal, st, voces, motor)
+    ui = Interfaz(terminal, st, voces, motor, efectos)
     ui.vistos = tuple(puntos)
     mano = "J"
+    listo = 0.0          # recién entonces puede caer otra carta de la CPU
+
+    def esperar_mesa():
+        falta = listo - time.monotonic()
+        if terminal.interactiva and falta > 0:
+            time.sleep(falta)
 
     while not partida.terminada():
         mazo = crear_mazo(rng)
@@ -1851,6 +2016,12 @@ def jugar_truco(terminal, rng=random, voces=None, meta=META, motor=None, puntos=
         m._ev(None, "¡Nueva mano! " + ("Sos mano." if mano == "J" else "La CPU es mano."))
         desde = 0            # primer evento que se muestra en la barra
         rondas_vistas = 0
+        if efectos:
+            _vista(st, partida, m)
+            st.mensaje = _mensaje(m.eventos)
+            ui.dibujar("Repartiendo...")
+            efectos.repartir()
+            listo = time.monotonic() + PAUSA_REPARTO
 
         while not m.terminada:
             actor = m.quien_actua()
@@ -1864,11 +2035,22 @@ def jugar_truco(terminal, rng=random, voces=None, meta=META, motor=None, puntos=
                 m.accion("J", teclas[tecla])
             else:
                 n_prev = len(m.eventos)
-                m.accion("C", decidir_cpu(m, rng))
+                accion = decidir_cpu(m, rng)
+                if accion.startswith("jugar:"):
+                    esperar_mesa()
+                m.accion("C", accion)
             if voces:
                 for e in m.eventos[n_prev:]:
                     if e.voz:
                         voces.decir(e.quien, e.voz)
+            if any(e.carta for e in m.eventos[n_prev:]):
+                # la carta se dibuja ya y suena en ese mismo momento
+                _vista(st, partida, m, ultima_baza=True)
+                st.mensaje = _mensaje(m.eventos[desde:])
+                ui.dibujar("...")
+                if efectos:
+                    efectos.desliz()
+                listo = time.monotonic() + PAUSA_CARTA
             if len(m.rondas) > rondas_vistas and not m.terminada:
                 rondas_vistas = len(m.rondas)
                 _vista(st, partida, m, ultima_baza=True)
@@ -1928,8 +2110,10 @@ def main(argv=None):
                "entrada es la terminal, el juego se dibuja en /dev/tty. TRUCO_SALIDA_TTY=1 "
                "fuerza /dev/tty (como --salida-tty); TRUCO_SALIDA_TTY=0 dibuja en stdout.")
     ap.add_argument("--sin-voz", action="store_true", help="no reproducir las voces de los cantos")
+    ap.add_argument("--sin-efectos", action="store_true",
+                    help="no reproducir los sonidos de las cartas")
     ap.add_argument("--probar-voces", nargs="?", const="cantos", choices=["cantos", "todas"],
-                    help="reproducir cada canto en orden y dejar un log en " + LOG_VOCES)
+                    help="reproducir cada canto y los efectos en orden y dejar un log en " + LOG_VOCES)
     ap.add_argument("--reproductor", choices=sorted(REPRODUCTORES),
                     help="forzar un reproductor de audio")
     ap.add_argument("--cartas", choices=["auto", "kitty", "sixel", "bloques", "ascii"], default="auto",
@@ -1952,12 +2136,13 @@ def main(argv=None):
     if args.probar_voces:
         voces = Voces(reproductor=reproductor, registrar_todo=True)
         try:
-            return probar_voces(voces, todas=args.probar_voces == "todas")
+            return probar_voces(voces, todas=args.probar_voces == "todas", efectos=Efectos(voces))
         except KeyboardInterrupt:
             voces.callar()
             print(f"{RESET}\nPrueba interrumpida.")
             return 130
     voces = Voces(activa=not args.sin_voz, reproductor=reproductor)
+    efectos = Efectos(voces, activos=not args.sin_efectos)
     tty_salida = abrir_salida_tty(forzar=args.salida_tty)
     terminal = Terminal(salida=tty_salida)
     salida = terminal.salida        # todo lo que escribe el juego va por acá
@@ -1968,9 +2153,10 @@ def main(argv=None):
                 motor = crear_motor(terminal, args.cartas)
                 rng = random.Random(args.semilla) if args.semilla is not None else random
                 partida = jugar_truco(terminal, rng=rng, voces=voces, motor=motor,
-                                      meta=args.meta, puntos=puntos)
+                                      meta=args.meta, puntos=puntos, efectos=efectos)
         except KeyboardInterrupt:
             voces.callar()
+            efectos.callar()
             print(f"{RESET}\n¡Gracias por jugar al Truco!", file=salida)
             return 0
         except FinEntrada:
@@ -1980,6 +2166,7 @@ def main(argv=None):
         if partida:
             mostrar_resultado(partida, salida)
         voces.esperar(5)        # que termine de sonar el último canto
+        efectos.esperar()
         return 0
     finally:
         if tty_salida is not None:

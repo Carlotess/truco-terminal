@@ -9,7 +9,7 @@ se hacen con `grim` sobre la ventana, ubicada por título con `hyprctl clients -
 Uso (ejemplo, desde una terminal ya abierta con título "truco-captura"):
     python3 tools/robot_partida.py --titulo truco-captura --salida docs --prefijo juego_foot \\
         --guion "w3 c:reparto k:1 w2 c:mesa k:enter w1 k:1 w1 k:enter w1 k:1 w2 c:fin w1 k:q" \\
-        -- python3 truco.py --semilla 4 --sin-voz
+        -- python3 truco.py --semilla 4 --sin-voz --sin-efectos
 
 Guion: wN espera N segundos; k:X manda la tecla X (enter, q = Ctrl+C); c:NOMBRE captura.
 """
