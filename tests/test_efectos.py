@@ -1,4 +1,5 @@
 import io
+import itertools
 import os
 import random
 import sys
@@ -12,7 +13,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import truco  # noqa: E402
 from truco import Efectos, Terminal, Voces  # noqa: E402
 
-DESLICES = tuple(n for e in truco.ESTILOS_DESLIZ for n in truco.variantes_desliz(e))
+DESLICES = tuple(sorted({n for e in truco.ESTILOS_DESLIZ for v in truco.variantes_desliz(e)
+                         for n in v.split("+")}))
 REPARTOS = tuple(sorted({truco.nombre_reparto(e) for e in truco.ESTILOS_DESLIZ}))
 NOMBRES = DESLICES + REPARTOS
 
@@ -53,20 +55,38 @@ class TestArchivos(unittest.TestCase):
 
 
 class TestEleccion(unittest.TestCase):
-    def test_alterna_todas_las_variantes_sin_repetir_seguido(self):
+    def sonidos(self, estilo, n=200):
+        e = Anota(mudas(), estilo=estilo, rng=random.Random(1))
+        for _ in range(n):
+            e.desliz()
+        return e
+
+    def test_por_defecto_roce_y_apoyo_al_azar_sin_repetir_seguido(self):
         e = Anota(mudas(), rng=random.Random(1))
+        self.assertEqual(e.estilo, "combinado")
         for _ in range(200):
             e.desliz()
-        self.assertEqual(set(e.sonidos), set(truco.variantes_desliz(truco.ESTILO_DEFECTO)))
-        self.assertTrue(all(a != b for a, b in zip(e.sonidos, e.sonidos[1:])))
+        roces, apoyos = zip(*(s.split("+") for s in e.sonidos))
+        self.assertEqual(set(roces), set(truco.variantes_desliz("real3")))
+        self.assertEqual(set(apoyos), set(truco.variantes_desliz("real2")))
+        for lista in (roces, apoyos):
+            self.assertTrue(all(a != b for a, b in zip(lista, lista[1:])))
+        self.assertEqual(len(set(e.sonidos)), 16)       # todas las combinaciones
 
-    def test_cada_estilo_usa_sus_sonidos(self):
-        for estilo in truco.ESTILOS_DESLIZ:
-            e = Anota(mudas(), estilo=estilo, rng=random.Random(2))
-            for _ in range(30):
-                e.desliz()
+    def test_alterna_roce_y_apoyo_entre_cartas(self):
+        e = self.sonidos("alterna")
+        self.assertEqual([s.split("_")[1] for s in e.sonidos[:6]], ["real3", "real2"] * 3)
+        self.assertEqual(set(e.sonidos), set(truco.variantes_desliz("alterna")))
+
+    def test_cada_estilo_simple_usa_sus_sonidos(self):
+        for estilo in ("real1", "real2", "real3", "B"):
+            e = self.sonidos(estilo)
             self.assertEqual(set(e.sonidos), set(truco.variantes_desliz(estilo)))
-            e.sonidos.clear()
+            self.assertTrue(all(a != b for a, b in zip(e.sonidos, e.sonidos[1:])))
+
+    def test_reparto_segun_el_estilo(self):
+        for estilo in truco.ESTILOS_DESLIZ:
+            e = Anota(mudas(), estilo=estilo)
             e.repartir()
             self.assertEqual(e.sonidos, [truco.nombre_reparto(estilo)])
 
@@ -98,6 +118,72 @@ class TestEleccion(unittest.TestCase):
             vistos.append(truco.nombre_sonido(v, e))
             truco.rotar_sonido(v, e)
         self.assertEqual(vistos, ["voz", "nada", "voz"])
+
+
+class TestGesto(unittest.TestCase):
+    def leer(self, ruta):
+        import array
+        with wave.open(ruta) as w:
+            x = array.array("h", w.readframes(w.getnframes()))
+            tasa = w.getframerate()
+        if sys.byteorder == "big":
+            x.byteswap()
+        return x, tasa
+
+    def test_roce_y_apoyo_en_un_solo_gesto_sin_clics(self):
+        ruta = Efectos(mudas()).ruta
+        with tempfile.TemporaryDirectory() as d:
+            salida = os.path.join(d, "g.wav")
+            for roce in truco.variantes_desliz("real3"):
+                for apoyo in truco.variantes_desliz("real2"):
+                    with self.subTest(roce=roce, apoyo=apoyo):
+                        truco.armar_gesto(ruta(roce), ruta(apoyo), salida)
+                        y, tasa = self.leer(salida)
+                        a, _ = self.leer(ruta(roce))
+                        self.assertTrue(0.1 < len(y) / tasa < 0.35, len(y) / tasa)
+                        # el segundo golpe llega SEPARACION_GESTO después del primero
+                        p1 = max(range(len(a)), key=lambda i: abs(a[i]))
+                        desde = p1 + int(tasa * 0.05)
+                        p2 = max(range(desde, len(y)), key=lambda i: abs(y[i]))
+                        self.assertAlmostEqual((p2 - p1) / tasa, truco.SEPARACION_GESTO, delta=0.012)
+                        pico = max(map(abs, y))
+                        self.assertLess(pico, 20000)
+                        self.assertLess(max(abs(y[0]), abs(y[-1])), pico * 0.05)
+                        saltos = max(abs(u - v) for u, v in zip(y, y[1:]))
+                        originales = [self.leer(ruta(n))[0] for n in (roce, apoyo)]
+                        self.assertLessEqual(saltos, 1.2 * max(abs(u - v) for x in originales
+                                                              for u, v in zip(x, x[1:])))
+
+
+class TestJugadasRapidas(unittest.TestCase):
+    def test_dos_cartas_nunca_se_pisan(self):
+        """Terminal "interactiva" que contesta al instante: las pausas separan las cartas."""
+        class Basta(Exception):
+            pass
+
+        momentos = []
+
+        class Reloj(Anota):
+            def desliz(self):
+                momentos.append(time.monotonic())
+                if len(momentos) >= 6:
+                    raise Basta
+
+        class Veloz(Terminal):
+            def tamano(self):
+                return truco.ANCHO_MAX, 45
+
+        t = Veloz(io.StringIO(), io.StringIO())
+        t.interactiva = True
+        t.mostrar = lambda *a, **k: None
+        # alterna "1" (jugar) y "N" (no quiero) por si la CPU canta algo
+        teclas = itertools.cycle(["1", "N"])
+        t.leer_tecla = lambda: next(teclas)
+        v = mudas()
+        with self.assertRaises(Basta):
+            truco.jugar_truco(t, random.Random(14), voces=v, efectos=Reloj(v))
+        gaps = [b - a for a, b in zip(momentos, momentos[1:])]
+        self.assertGreaterEqual(min(gaps), truco.ENTRE_CARTAS - 0.02, gaps)
 
 
 class TestReproduccion(unittest.TestCase):
@@ -155,7 +241,7 @@ class TestEnLaPartida(unittest.TestCase):
         finally:
             truco.ManoTruco._jugar, truco.ManoTruco.__init__ = jugar, iniciar
         self.assertEqual({"J", "C"}, set(jugadas))
-        self.assertEqual(sum(s in DESLICES for s in e.sonidos), len(jugadas))
+        self.assertEqual(sum(s.split("+")[0] in DESLICES for s in e.sonidos), len(jugadas))
         self.assertEqual(e.sonidos.count(e.reparto), len(manos))
 
 

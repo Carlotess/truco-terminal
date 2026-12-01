@@ -14,7 +14,8 @@ Cadena, pensada para que suene tranquilo y por debajo de las voces:
   4. ganancia fija para dejar el sonido DEBAJO_DE_VOCES dB bajo el nivel de las voces.
      No hay compresión ni limitador.
 
-`--comparacion` arma los .mp3 de escucha: cada opción real y, de referencia, el sintético B.
+`--comparacion` arma los .mp3 de escucha: cada opción real, de referencia el sintético B, y
+cuatro cartas en modo "combinado".
 """
 import argparse
 import array
@@ -147,6 +148,19 @@ def comparar(ffmpeg, destino, tmp):
         mp3(f"desliz_real_{i}", bloque(estilo))
         todo += silencio(1.5) + bloque(estilo)
     mp3("comparacion_desliz_real", todo)
+
+    # cuatro cartas seguidas como suenan en el juego (modo "combinado", al ritmo de la CPU)
+    sys.path.insert(0, RAIZ)
+    import truco
+    y = []
+    for i, (roce, apoyo) in enumerate(((1, 2), (3, 4), (2, 1), (4, 3))):
+        gesto = os.path.join(tmp, "gesto.wav")
+        truco.armar_gesto(os.path.join(EFECTOS, f"desliz_real3_{roce}.wav"),
+                          os.path.join(EFECTOS, f"desliz_real2_{apoyo}.wav"), gesto)
+        x = leer(gesto)
+        inicio = int(TASA * truco.PAUSA_CARTA * i)
+        y += [0.0] * (inicio - len(y)) + x
+    mp3("desliz_combinado", y)
 
 
 def main():

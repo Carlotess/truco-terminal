@@ -1273,19 +1273,66 @@ class Voces:
 # así suena justo cuando aparece la carta, sin esperar la tanda de cantos ni cortarla (el
 # servidor de audio mezcla los dos). Llevan la misma cola de silencio que las voces.
 CARPETA_EFECTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "efectos")
-# --desliz: tres grabaciones reales (arrastre / apoyo / roce corto) y el sintético de respaldo
-ESTILOS_DESLIZ = ("real1", "real2", "real3", "B")
-ESTILO_DEFECTO = "real1"
+# --desliz: "combinado" es roce corto (real3) y enseguida apoyo amortiguado (real2), como una
+# carta que se desliza y se asienta; "alterna" usa uno u otro en cartas sucesivas; además,
+# cada grabación sola (real1 arrastre, real2, real3) y el sintético de respaldo (B).
+ESTILOS_DESLIZ = ("combinado", "alterna", "real1", "real2", "real3", "B")
+ESTILO_DEFECTO = "combinado"
+SEPARACION_GESTO = 0.085    # s entre el pico del roce y el del apoyo: un solo gesto
+ENTRE_CARTAS = 0.35         # s mínimos entre dos cartas, aunque se juegue muy rápido
 PAUSA_CARTA = 0.55      # entre una carta y la siguiente de la CPU, para verlas llegar
 PAUSA_REPARTO = 0.95    # después de repartir, antes de que la CPU juegue
 
 
 def variantes_desliz(estilo):
+    """Los sonidos de un estilo. "a+b" es un gesto: `a` y `b` mezclados al reproducir."""
+    if estilo == "combinado":
+        return tuple(f"{r}+{a}" for r, a in zip(variantes_desliz("real3"), variantes_desliz("real2")))
+    if estilo == "alterna":
+        return variantes_desliz("real3") + variantes_desliz("real2")
     return tuple(f"desliz_{estilo}_{i}" for i in range(1, 4 if estilo == "B" else 5))
 
 
 def nombre_reparto(estilo):
     return "reparto_B" if estilo == "B" else "reparto_real"
+
+
+def armar_gesto(roce, apoyo, salida, separacion=SEPARACION_GESTO):
+    """Mezcla en un WAV el roce y, `separacion` s después (de pico a pico), el apoyo.
+
+    Del apoyo se saltea lo anterior a su golpe (cada toma lo tiene en un momento distinto y
+    sonaría como un tercer toque), con un fundido corto para que no haga clic."""
+    import array
+    import wave
+    partes = []
+    for ruta in (roce, apoyo):
+        params, datos = _leer_wav(ruta)
+        if params[:2] != (1, 2):
+            raise ValueError(f"se esperaba WAV mono de 16 bits: {ruta}")
+        x = array.array("h", datos)
+        if sys.byteorder == "big":
+            x.byteswap()
+        partes.append((params[2], x))
+    (tasa, a), (tasa_b, b) = partes
+    if tasa != tasa_b:
+        raise ValueError("el roce y el apoyo tienen distinta frecuencia de muestreo")
+    pico = lambda x: max(range(len(x)), key=lambda i: abs(x[i]))  # noqa: E731
+    b = b[max(0, pico(b) - int(tasa * 0.015)):]
+    rampa = min(len(b), int(tasa * 0.010))
+    for i in range(rampa):
+        b[i] = int(b[i] * i / rampa)
+    desde = max(0, pico(a) + int(tasa * separacion) - pico(b))
+    y = array.array("h", a)
+    y.extend([0] * max(0, desde + len(b) - len(y)))
+    for i, v in enumerate(b):
+        y[desde + i] = max(-32768, min(32767, y[desde + i] + v))
+    if sys.byteorder == "big":
+        y.byteswap()
+    with wave.open(salida, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(tasa)
+        w.writeframes(y.tobytes())
 
 
 class Efectos:
@@ -1295,6 +1342,7 @@ class Efectos:
 
     def __init__(self, voces, activos=True, carpeta=CARPETA_EFECTOS, rng=None,
                  estilo=ESTILO_DEFECTO):
+        self.estilo = estilo
         self.variantes = variantes_desliz(estilo)
         self.reparto = nombre_reparto(estilo)
         self.voces = voces              # de acá salen el reproductor, la cola y el log
@@ -1302,17 +1350,28 @@ class Efectos:
         self.deshabilitados = not activos       # --sin-efectos: [V] no los vuelve a prender
         self.carpeta = carpeta
         self._rng = rng or random.Random()      # propio: no altera el mazo con --semilla
-        self._ultimo = None
+        self._ultimos = {}              # última variante usada de cada grabación
+        self._cartas = 0
         self._hilos = []
         self._procs = set()
 
     def ruta(self, nombre):
         return os.path.join(self.carpeta, nombre + ".wav")
 
+    def _al_azar(self, estilo):
+        """Una variante de `estilo` al azar, distinta de la anterior."""
+        previa = self._ultimos.get(estilo)
+        self._ultimos[estilo] = self._rng.choice([d for d in variantes_desliz(estilo) if d != previa])
+        return self._ultimos[estilo]
+
     def elegir(self):
-        """Una variante de desliz al azar, distinta de la anterior."""
-        self._ultimo = self._rng.choice([d for d in self.variantes if d != self._ultimo])
-        return self._ultimo
+        """El sonido de la próxima carta."""
+        self._cartas += 1
+        if self.estilo == "combinado":
+            return self._al_azar("real3") + "+" + self._al_azar("real2")
+        if self.estilo == "alterna":
+            return self._al_azar("real3" if self._cartas % 2 else "real2")
+        return self._al_azar(self.estilo)
 
     def desliz(self):
         if self.activos:
@@ -1325,37 +1384,47 @@ class Efectos:
     def sonar(self, nombre):
         import threading
         v = self.voces
-        ruta = self.ruta(nombre)
+        rutas = [self.ruta(n) for n in nombre.split("+")]
         self._hilos = [h for h in self._hilos if h.is_alive()]
         if not v.disponible or len(self._hilos) >= self.MAX_A_LA_VEZ:
             return
-        if not os.path.isfile(ruta):
-            v.anotar(f"FALTA {ruta}")
-            return
-        h = threading.Thread(target=self._tocar, args=(ruta,), name="efecto", daemon=True)
+        for ruta in rutas:
+            if not os.path.isfile(ruta):
+                v.anotar(f"FALTA {ruta}")
+                return
+        h = threading.Thread(target=self._tocar, args=(nombre,), name="efecto", daemon=True)
         self._hilos.append(h)
         h.start()
 
     def reproducir(self, nombre):
         """Reproduce `nombre` y espera. Devuelve lo mismo que Voces.reproducir()."""
-        return self._reproducir(self.ruta(nombre))
-
-    def _reproducir(self, ruta):
         import subprocess
         import tempfile
         v = self.voces
-        if v._windows:
-            import winsound
-            # winsound no mezcla: si hay un canto sonando, el efecto se omite
-            if not v.ocupado:
-                winsound.PlaySound(ruta, winsound.SND_FILENAME | winsound.SND_ASYNC)
+        if v._windows and v.ocupado:        # winsound no mezcla: con un canto sonando se omite
             return 0, "", 0.0, 0.0
         os.makedirs(CARPETA_CACHE, exist_ok=True)
-        fd, tanda = tempfile.mkstemp(prefix="efecto-", suffix=".wav", dir=CARPETA_CACHE)
-        os.close(fd)
+        temporales = []
+
+        def temporal(prefijo):
+            fd, ruta = tempfile.mkstemp(prefix=prefijo, suffix=".wav", dir=CARPETA_CACHE)
+            os.close(fd)
+            temporales.append(ruta)
+            return ruta
+
         proc = None
         try:
-            util, total = armar_tanda([ruta], tanda, silencio_ini=0.03, cola=v.cola_silencio)
+            partes = [self.ruta(n) for n in nombre.split("+")]
+            if len(partes) > 1:
+                gesto = temporal("gesto-")
+                armar_gesto(partes[0], partes[1], gesto)
+                partes = [gesto]
+            if v._windows:
+                import winsound
+                winsound.PlaySound(partes[0], winsound.SND_FILENAME)
+                return 0, "", 0.0, 0.0
+            tanda = temporal("efecto-")
+            util, total = armar_tanda(partes, tanda, silencio_ini=0.03, cola=v.cola_silencio)
             proc = subprocess.Popen(
                 v.reproductor + [tanda], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE, start_new_session=True)
@@ -1364,20 +1433,21 @@ class Efectos:
             return proc.returncode, err.decode("utf-8", "replace").strip(), util, total
         finally:
             self._procs.discard(proc)
-            try:
-                os.unlink(tanda)
-            except OSError:
-                pass
+            for ruta in temporales:
+                try:
+                    os.unlink(ruta)
+                except OSError:
+                    pass
 
-    def _tocar(self, ruta):
+    def _tocar(self, nombre):
         v = self.voces
         try:
-            rc, err, _, _ = self._reproducir(ruta)
+            rc, err, _, _ = self.reproducir(nombre)
         except Exception as e:      # noqa: BLE001 - el audio nunca rompe el juego
-            v.anotar(f"ERROR {type(e).__name__}: {e} [{os.path.basename(ruta)}]")
+            v.anotar(f"ERROR {type(e).__name__}: {e} [{nombre}]")
             return
         if rc not in (0, None) and rc >= 0:
-            v.anotar(f"ERROR {v.nombre_reproductor} rc={rc} [{os.path.basename(ruta)}] {err}")
+            v.anotar(f"ERROR {v.nombre_reproductor} rc={rc} [{nombre}] {err}")
 
     def callar(self):
         for proc in list(self._procs):
@@ -1496,7 +1566,7 @@ def probar_voces(voces, todas=False, salida=sys.stdout, efectos=None):
                 rc, err, util = -1, f"{type(e).__name__}: {e}", 0
             fallos += rc != 0
             estado = f"{FG_GREEN}ok{RESET}" if rc == 0 else f"{FG_RED}FALLÓ rc={rc}{RESET}"
-            p(f"  {nombre:16} {estado}  {util:.2f}s" + (f"  {err}" if err else ""))
+            p(f"  {nombre:30} {estado}  {util:.2f}s" + (f"  {err}" if err else ""))
             voces.anotar(f"PRUEBA {'ok' if rc == 0 else 'ERROR'} efectos/{nombre}.wav rc={rc} {err}")
     p()
     p(f"Listo: {total - fallos}/{total} sin error del reproductor. "
@@ -2014,9 +2084,10 @@ def jugar_truco(terminal, rng=random, voces=None, meta=META, motor=None, puntos=
     ui.vistos = tuple(puntos)
     mano = "J"
     listo = 0.0          # recién entonces puede caer otra carta de la CPU
+    libre = 0.0          # y una tuya (más corto: que dos sonidos no se pisen)
 
-    def esperar_mesa():
-        falta = listo - time.monotonic()
+    def esperar_mesa(hasta):
+        falta = hasta - time.monotonic()
         if terminal.interactiva and falta > 0:
             time.sleep(falta)
 
@@ -2044,12 +2115,14 @@ def jugar_truco(terminal, rng=random, voces=None, meta=META, motor=None, puntos=
                 tecla = ui.pedir(pie, set(teclas))
                 desde = len(m.eventos)
                 n_prev = len(m.eventos)
+                if teclas[tecla].startswith("jugar:"):
+                    esperar_mesa(libre)
                 m.accion("J", teclas[tecla])
             else:
                 n_prev = len(m.eventos)
                 accion = decidir_cpu(m, rng)
                 if accion.startswith("jugar:"):
-                    esperar_mesa()
+                    esperar_mesa(listo)
                 m.accion("C", accion)
             if voces:
                 for e in m.eventos[n_prev:]:
@@ -2063,6 +2136,7 @@ def jugar_truco(terminal, rng=random, voces=None, meta=META, motor=None, puntos=
                 if efectos:
                     efectos.desliz()
                 listo = time.monotonic() + PAUSA_CARTA
+                libre = time.monotonic() + ENTRE_CARTAS
             if len(m.rondas) > rondas_vistas and not m.terminada:
                 rondas_vistas = len(m.rondas)
                 _vista(st, partida, m, ultima_baza=True)
@@ -2124,9 +2198,9 @@ def main(argv=None):
     ap.add_argument("--sin-voz", action="store_true", help="no reproducir las voces de los cantos")
     ap.add_argument("--sin-efectos", action="store_true",
                     help="no reproducir los sonidos de las cartas")
-    ap.add_argument("--desliz", type=lambda s: "B" if s.upper() == "B" else s.lower(), choices=ESTILOS_DESLIZ, default=ESTILO_DEFECTO,
-                    help="sonido de las cartas: real1 arrastre (por defecto), real2 apoyo, real3 roce corto "
-                         "(grabaciones), B sintético")
+    ap.add_argument("--desliz", type=lambda s: "B" if s.upper() == "B" else s.lower(), metavar="MODO", choices=ESTILOS_DESLIZ, default=ESTILO_DEFECTO,
+                    help="sonido de las cartas: combinado (por defecto: roce y apoyo), alterna (uno u "
+                         "otro por carta), real1 arrastre, real2 apoyo, real3 roce, B sintético")
     ap.add_argument("--probar-voces", nargs="?", const="cantos", choices=["cantos", "todas"],
                     help="reproducir cada canto y los efectos en orden y dejar un log en " + LOG_VOCES)
     ap.add_argument("--reproductor", choices=sorted(REPRODUCTORES),

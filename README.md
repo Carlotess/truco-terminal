@@ -53,7 +53,7 @@ Gana el primero que llega a 30 puntos (15 malas y 15 buenas). Para una partida c
 | `--a 30\|15` | A cuántos puntos es la partida (por defecto 30) |
 | `--sin-voz` | Sin cantos hablados (las cartas siguen sonando) |
 | `--sin-efectos` | Sin sonido de cartas |
-| `--desliz real1\|real2\|real3\|B` | Sonido de las cartas (por defecto `real1`) |
+| `--desliz MODO` | Sonido de las cartas: `combinado` (por defecto), `alterna`, `real1`, `real2`, `real3` o `B` |
 | `--probar-voces [cantos\|todas]` | Reproduce los cantos y los efectos uno por uno y sale |
 | `--reproductor <nombre>` | Forzar un reproductor de audio |
 | `--salida-tty` | Dibujar en `/dev/tty` |
@@ -61,21 +61,26 @@ Gana el primero que llega a 30 puntos (15 malas y 15 buenas). Para una partida c
 
 ## Sonido
 
-Cada carta que llega a la mesa, tuya o de la CPU, suena con una grabación real de un naipe
-sobre el paño (varias tomas que se alternan al azar), y al repartir se oye un abanico de
-cartas. Suenan bajo, 12 dB por debajo de las voces. Con `--desliz` se elige cuál:
+Cada carta que llega a la mesa, tuya o de la CPU, suena como un naipe que se desliza y se
+asienta en el paño: un roce corto y, enseguida, un apoyo amortiguado (grabaciones reales,
+con varias tomas de cada uno elegidas al azar). Al repartir se oye un abanico de cartas.
+Suenan bajo, 12 dB por debajo de las voces. Con `--desliz` se elige otra cosa:
 
 | `--desliz` | Cómo suena | Para escuchar |
 |---|---|---|
-| `real1` (por defecto) | Arrastre suave y continuo | [desliz_real_1.mp3](docs/desliz_real_1.mp3) |
-| `real2` | Apoyo amortiguado | [desliz_real_2.mp3](docs/desliz_real_2.mp3) |
-| `real3` | Roce corto | [desliz_real_3.mp3](docs/desliz_real_3.mp3) |
+| `combinado` (por defecto) | Roce y apoyo en un solo gesto | [desliz_combinado.mp3](docs/desliz_combinado.mp3) |
+| `alterna` | Roce en una carta, apoyo en la siguiente | |
+| `real1` | Arrastre suave y continuo | [desliz_real_1.mp3](docs/desliz_real_1.mp3) |
+| `real2` | Solo el apoyo amortiguado | [desliz_real_2.mp3](docs/desliz_real_2.mp3) |
+| `real3` | Solo el roce corto | [desliz_real_3.mp3](docs/desliz_real_3.mp3) |
 | `B` | Barrido sintético (respaldo) | |
 
-La comparación seguida (`B`, `real1`, `real2`, `real3`):
-[comparacion_desliz_real.mp3](docs/comparacion_desliz_real.mp3). Los efectos salen por un
-canal aparte, así que no cortan ni demoran los cantos. La CPU espera medio segundo antes de
-tirar su carta para que se vean y se oigan llegar por separado. En Windows, `winsound` no
+Las grabaciones solas, seguidas (`B`, `real1`, `real2`, `real3`):
+[comparacion_desliz_real.mp3](docs/comparacion_desliz_real.mp3).
+
+Los efectos salen por un canal aparte, así que no cortan ni demoran los cantos. La CPU
+espera medio segundo antes de tirar su carta para que se vean y se oigan llegar por
+separado, y aunque juegues muy rápido nunca caen dos cartas a menos de 0,35 s. En Windows, `winsound` no
 mezcla: si hay un canto sonando, el efecto se omite.
 
 `[V]` rota entre todo, solo efectos y nada. Con `--sin-voz` se arranca en "solo efectos";
