@@ -8,6 +8,8 @@ import textwrap
 import time
 import unicodedata
 
+import anotador
+
 try:
     import cartas_imagen
 except ImportError:          # sin el módulo de imágenes: solo cartas de texto
@@ -87,6 +89,22 @@ def recortar(texto, ancho):
             break
         salida += ch
     return salida + "…"
+
+
+def _recortar_ansi(texto, ancho):
+    """Las primeras `ancho` columnas de `texto` (de ancho simple), con sus secuencias ANSI."""
+    salida, falta, i = [], ancho, 0
+    for m in _ANSI_RE.finditer(texto):
+        trozo = texto[i:m.start()][:falta]
+        falta -= len(trozo)
+        salida.append(trozo)
+        if not falta:
+            break
+        salida.append(m.group())
+        i = m.end()
+    else:
+        salida.append(texto[i:][:falta])
+    return "".join(salida)
 
 
 # ==========================================
@@ -413,6 +431,8 @@ def ganador_de_mano(rondas, mano):
 # ==========================================
 ANCHO_MAX = 84
 ANCHO_MIN = 66
+META = 30            # partida por defecto: 15 malas y 15 buenas (--a 15 para la corta)
+ANCHO_LATERAL = anotador.ANCHO + 2     # anotador fuera del paño: panel y un margen por lado
 NOMBRES_APUESTA = {1: "1 pt (Simple)", 2: "2 pts (TRUCO)", 3: "3 pts (RETRUCO)", 4: "4 pts (VALE 4)"}
 
 
@@ -420,7 +440,9 @@ class Estado:
     def __init__(self):
         self.pts_jug = 0
         self.pts_cpu = 0
-        self.meta = 15
+        self.meta = META
+        self.prev_jug = None         # puntos antes de lo recién sumado (se resalta)
+        self.prev_cpu = None
         self.es_mano = True          # True: el jugador es mano
         self.num_ronda = 1
         self.rondas = []
@@ -481,6 +503,35 @@ def _filas_pie(st, pie, ancho):
     return abajo
 
 
+def _anotado(st):
+    """(puntos, previos) de (vos, cpu) para el anotador."""
+    pts = (st.pts_jug, st.pts_cpu)
+    previos = tuple(p if a is None else a for p, a in zip(pts, (st.prev_jug, st.prev_cpu)))
+    return pts, previos
+
+
+def _tira_anotador(st, ancho):
+    pts, previos = _anotado(st)
+    return anotador.tira(pts, previos, st.meta, ancho)
+
+
+def _con_panel_afuera(st, frame, ancho):
+    """Agrega el anotador a la derecha del tablero, o None si no entra a lo alto."""
+    pts, previos = _anotado(st)
+    r = anotador.panel(pts, previos, st.meta, len(frame) - 4)      # sin título ni pie
+    if r is None:
+        return None
+    panel = r[0]
+    salida = []
+    for i, linea in enumerate(frame):
+        fondo = BG_HEADER if i == 0 or i >= len(frame) - 3 else BG_FELT
+        if 1 <= i <= len(panel):
+            salida.append(f"{linea}{fondo} {panel[i - 1]}{fondo} {RESET}")
+        else:
+            salida.append(f"{linea}{fondo}{' ' * ANCHO_LATERAL}{RESET}")
+    return salida
+
+
 def armar_tablero(st, pie="", ancho=ANCHO_MAX, alto=45):
     """Arma el frame completo como lista de líneas. Se adapta al alto disponible.
 
@@ -488,6 +539,7 @@ def armar_tablero(st, pie="", ancho=ANCHO_MAX, alto=45):
     """
     if ancho < ANCHO_MIN:
         return None
+    lateral = ancho >= ANCHO_MAX + ANCHO_LATERAL
     ancho = min(ancho, ANCHO_MAX)
 
     def separador():
@@ -540,12 +592,22 @@ def armar_tablero(st, pie="", ancho=ANCHO_MAX, alto=45):
         cuerpo = [x[1] if isinstance(x, tuple) else x for x in cuerpo]
         return filas + cpu + cuerpo + abajo
 
-    for cpu, quitar in (([cpu_titulo] + cpu_grande, False), ([cpu_titulo] + cpu_grande, True),
-                        (cpu_mini, False), (cpu_mini, True)):
-        frame = ensamblar(cpu, quitar)
-        if len(frame) <= alto:
-            return frame
-    return None
+    variantes = [ensamblar(cpu, quitar) for cpu, quitar in
+                 (([cpu_titulo] + cpu_grande, False), ([cpu_titulo] + cpu_grande, True),
+                  (cpu_mini, False), (cpu_mini, True))]
+    # anotador: al costado si sobra ancho; si no, compacto bajo el título; y en una
+    # ventana muy baja quedan solo los números de la barra de título
+    if lateral:
+        for frame in variantes:
+            if len(frame) <= alto:
+                completo = _con_panel_afuera(st, frame, ancho)
+                if completo:
+                    return completo
+    tira = _tira_anotador(st, ancho)
+    for frame in variantes:
+        if len(frame) + len(tira) <= alto:
+            return frame[:1] + tira + frame[1:]
+    return next((frame for frame in variantes if len(frame) <= alto), None)
 
 
 # ==========================================
@@ -584,17 +646,49 @@ def _ranura(cols, filas):
     return [sup] + medio + [inf]
 
 
-def medidas_img(motor, ancho, alto):
-    """(cols, filas, cols_dorso, filas_dorso) de las cartas más grandes que entran."""
+def _col_panel(ancho):
+    return ancho - anotador.ANCHO - 1
+
+
+def _alto_panel(ancho, w, r, rc):
+    """Filas libres a la derecha del paño (desde la de rondas) para el anotador."""
+    if (ancho - (2 * w + SEP_MESA)) // 2 + 2 * w + SEP_MESA >= _col_panel(ancho):
+        return 0                    # el marco de la mesa lo pisaría
+    filas = 7 + rc + r              # hasta el título "TUS CARTAS"
+    mano = 3 * w + 2 * SEP_MANO
+    derecha = (ancho - mano) // 2 + mano
+    if derecha < _col_panel(ancho):
+        filas += r                  # también al lado de tu mano
+        if derecha + SEP_MANO // 2 <= _col_panel(ancho):
+            filas += 1              # y de sus etiquetas
+    return filas
+
+
+def medidas_img(motor, ancho, alto, panel=0):
+    """(cols, filas, cols_dorso, filas_dorso) de las cartas más grandes que entran,
+    dejando `panel` filas libres a la derecha para el anotador."""
     for w in range(22, 7, -1):
         r = motor.filas_para(w)
         wc = max(6, round(w * 0.6))
         rc = motor.filas_para(wc)
         if 3 * w + 2 * SEP_MANO > ancho or 2 * w + SEP_MESA + 4 > ancho:
             continue
-        if 13 + rc + 2 * r <= alto:
+        if 13 + rc + 2 * r <= alto and (not panel or _alto_panel(ancho, w, r, rc) >= panel):
             return w, r, wc, rc
     return None
+
+
+def disposicion_img(motor, ancho, alto, meta):
+    """(medidas, dónde va el anotador: "panel", "tira" o None), o (None, None).
+
+    Se prefiere el panel al costado salvo que obligue a achicar las cartas más que la tira."""
+    lado = medidas_img(motor, ancho, alto, anotador.alto_minimo(meta))
+    tira = medidas_img(motor, ancho, alto - 4)
+    if lado and (not tira or lado[0] >= tira[0]):
+        return lado, "panel"
+    if tira:
+        return tira, "tira"
+    return medidas_img(motor, ancho, alto), None
 
 
 def armar_tablero_img(st, pie, ancho, alto, motor):
@@ -604,7 +698,7 @@ def armar_tablero_img(st, pie, ancho, alto, motor):
     if ancho < ANCHO_MIN:
         return None
     ancho = min(ancho, ANCHO_MAX)
-    medidas = medidas_img(motor, ancho, alto)
+    medidas, lugar = disposicion_img(motor, ancho, alto, st.meta)
     if medidas is None:
         return None
     W, R, Wc, Rc = medidas
@@ -679,7 +773,23 @@ def armar_tablero_img(st, pie, ancho, alto, motor):
          FG_GOLD + BOLD + recortar(f"[{i + 1}] {c.nombre_corto()}", W + SEP_MANO).center(W + SEP_MANO) + RESET)
         for i, c in enumerate(st.mano_jug)]))
 
+    if lugar == "panel":
+        pts, previos = _anotado(st)
+        con_imagen = motor.modo in ("kitty", "sixel")
+        panel, palitos = anotador.panel(
+            pts, previos, st.meta, _alto_panel(ancho, W, R, Rc),
+            (lambda e: motor.palitos(e, anotador.SLOT, anotador.ALTO_CUADRADO)) if con_imagen else None)
+        col = _col_panel(ancho)
+        # las filas de la derecha del paño están libres: se reemplazan sus últimas columnas
+        for i, linea in enumerate(panel, 1):
+            filas[i] = _recortar_ansi(filas[i], col) + RESET + linea + BG_FELT + " " + RESET
+        imagenes += [(f + 1, c + col, seq) for f, c, seq in palitos]
+
     filas += _filas_pie(st, pie, ancho)
+    if lugar == "tira":
+        tira = _tira_anotador(st, ancho)
+        filas[1:1] = tira
+        imagenes = [(f + len(tira), c, seq) for f, c, seq in imagenes]
     return filas, imagenes, medidas
 
 
@@ -1238,6 +1348,7 @@ class Interfaz:
         self.motor = motor
         self._previo = None          # (cols, filas, modo, medidas) del frame anterior
         self._t_tecla = None
+        self.vistos = None           # puntos que ya se mostraron antes de la última tecla
         self._log_medir = os.environ.get("TRUCO_MEDIR")
 
     def _anotar(self, texto):
@@ -1251,6 +1362,9 @@ class Interfaz:
     def dibujar(self, pie=""):
         t0 = time.perf_counter()
         pie_original = pie
+        if self.vistos is None:
+            self.vistos = (self.st.pts_jug, self.st.pts_cpu)
+        self.st.prev_jug, self.st.prev_cpu = self.vistos
         if self.voces is not None:
             estado = "sí" if self.voces.activa else "no"
             if not self.voces.disponible:
@@ -1320,9 +1434,9 @@ class Interfaz:
             if tecla == "C" and self.motor is not None:
                 self.motor.rotar()
                 continue
-            if validas is None:
-                return tecla
-            if tecla in validas:
+            if validas is None or tecla in validas:
+                # los puntos nuevos quedan resaltados hasta esta tecla
+                self.vistos = (self.st.pts_jug, self.st.pts_cpu)
                 return tecla
             if tecla:
                 self.st.mensaje = f"Tecla inválida ({tecla.strip() or 'Enter'}). Elegí una opción disponible."
@@ -1399,7 +1513,7 @@ class Evento:
 
 
 class Partida:
-    def __init__(self, meta=15):
+    def __init__(self, meta=META):
         self.meta = meta
         self.puntos = {"J": 0, "C": 0}
 
@@ -1721,10 +1835,12 @@ def opciones_jugador(m):
     return "  ".join(partes), teclas
 
 
-def jugar_truco(terminal, rng=random, voces=None, meta=15, motor=None):
+def jugar_truco(terminal, rng=random, voces=None, meta=META, motor=None, puntos=(0, 0)):
     partida = Partida(meta)
+    partida.puntos["J"], partida.puntos["C"] = puntos
     st = Estado()
     ui = Interfaz(terminal, st, voces, motor)
+    ui.vistos = tuple(puntos)
     mano = "J"
 
     while not partida.terminada():
@@ -1821,7 +1937,17 @@ def main(argv=None):
     ap.add_argument("--salida-tty", action="store_true",
                     help="dibujar el juego en /dev/tty aunque stdout parezca una terminal")
     ap.add_argument("--semilla", type=int, help="semilla del mazo (partidas reproducibles)")
+    ap.add_argument("--a", dest="meta", type=int, choices=[15, 30], default=META,
+                    help="a cuántos puntos es el partido (por defecto 30: 15 malas y 15 buenas)")
+    # prueba y capturas: empezar con un tanteador dado, "VOS,CPU"
+    ap.add_argument("--puntos", default="0,0", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    try:
+        puntos = tuple(int(x) for x in args.puntos.split(","))
+    except ValueError:
+        puntos = ()
+    if len(puntos) != 2 or not all(0 <= p < args.meta for p in puntos):
+        ap.error(f"--puntos espera VOS,CPU con valores de 0 a {args.meta - 1}")
     reproductor = args.reproductor or "auto"
     if args.probar_voces:
         voces = Voces(reproductor=reproductor, registrar_todo=True)
@@ -1841,7 +1967,8 @@ def main(argv=None):
             with terminal:
                 motor = crear_motor(terminal, args.cartas)
                 rng = random.Random(args.semilla) if args.semilla is not None else random
-                partida = jugar_truco(terminal, rng=rng, voces=voces, motor=motor)
+                partida = jugar_truco(terminal, rng=rng, voces=voces, motor=motor,
+                                      meta=args.meta, puntos=puntos)
         except KeyboardInterrupt:
             voces.callar()
             print(f"{RESET}\n¡Gracias por jugar al Truco!", file=salida)

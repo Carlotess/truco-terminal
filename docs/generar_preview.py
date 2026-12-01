@@ -15,7 +15,7 @@ import truco as t  # noqa: E402
 def frame_ejemplo():
     """Un momento real del motor: la CPU contestó 'quiero retruco' y te toca responder."""
     p = t.Partida()
-    p.puntos = {"J": 7, "C": 9}
+    p.puntos = {"J": 7, "C": 18}
     C = t.Carta
     m = t.ManoTruco(p, "C", [C(1, "Espadas"), C(7, "Oros"), C(11, "Copas")],
                     [C(3, "Bastos"), C(12, "Espadas"), C(4, "Oros")])

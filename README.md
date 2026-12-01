@@ -5,8 +5,8 @@ CPU, in your terminal. Plain Python 3.8+ with no dependencies, real 1878 Spanish
 images (kitty graphics protocol or Sixel, with a block/ASCII fallback) and spoken calls.
 Game UI and docs are in Spanish. Run it with `python3 truco.py`. MIT licensed.
 
-Truco argentino 1 vs CPU en la terminal, con cartas de la baraja Fournier de 1878 y cantos
-hablados. Python estándar, sin dependencias.
+Truco argentino 1 vs CPU en la terminal, con cartas de la baraja Fournier de 1878, cantos
+hablados y anotador de fósforos. Python estándar, sin dependencias.
 
 ![Mesa con una ronda resuelta, cartas dibujadas en ghostty](docs/juego_ghostty_mesa.png)
 
@@ -28,7 +28,8 @@ cd truco-terminal
 python3 truco.py
 ```
 
-Gana el primero que llega a 15 puntos.
+Gana el primero que llega a 30 puntos (15 malas y 15 buenas). Para una partida corta,
+`python3 truco.py --a 15`.
 
 ### Teclas (sin Enter)
 
@@ -48,11 +49,29 @@ Gana el primero que llega a 15 puntos.
 | Opción | Efecto |
 |---|---|
 | `--cartas auto\|kitty\|sixel\|bloques\|ascii` | Cómo dibujar las cartas (por defecto `auto`) |
+| `--a 30\|15` | A cuántos puntos es la partida (por defecto 30) |
 | `--sin-voz` | Sin cantos hablados |
 | `--probar-voces [cantos\|todas]` | Reproduce los cantos uno por uno y sale |
 | `--reproductor <nombre>` | Forzar un reproductor de audio |
 | `--salida-tty` | Dibujar en `/dev/tty` |
 | `--semilla N` | Mazo reproducible: la misma semilla reparte lo mismo |
+
+## Anotador
+
+Los puntos se anotan como en la mesa, con fósforos: cada punto es un palito (izquierda,
+arriba, derecha, abajo) y la diagonal cierra el cuadrado, que vale 5. Cada jugador tiene 3
+cuadrados de **malas** y 3 de **buenas** (a 15, solo 3 cuadrados). Los palitos recién
+sumados quedan en celeste hasta la próxima tecla, y el número sigue al lado del nombre.
+
+![Anotador en ghostty con 28 a 25; los dos últimos puntos de la CPU en celeste](docs/juego_ghostty_anotador.png)
+
+Según el tamaño de la ventana va:
+
+- al costado del paño, con las cartas en imagen (desde 84 columnas ya entra); en los modos
+  kitty y Sixel los fósforos son imágenes y en bloques, líneas Unicode;
+- a la derecha del tablero de texto, si la terminal tiene 103 columnas o más;
+- en una versión compacta bajo la barra de título, si no hay lugar al costado;
+- en una ventana muy baja, solo los números de la barra de título.
 
 ## Terminales
 
@@ -103,17 +122,19 @@ Implementadas:
 - Irse al mazo: el rival suma lo que vale la mano en ese momento (1, o el truco
   querido). Si es en la 1ª ronda con el envido todavía disponible (sin cantar y sin
   truco querido), el rival suma 1 punto más por el envido.
-- El partido termina apenas alguien llega a 15, aunque sea por el envido.
+- El partido termina apenas alguien llega a la meta (30, o 15 con `--a 15`), aunque sea por
+  el envido.
 
-Todavía faltan: **real envido**, **falta envido** y **flor**. Tampoco hay partidas a 30,
-de a dos contra dos ni en red.
+Todavía faltan: **real envido**, **falta envido** y **flor**. Tampoco hay partidas de a
+dos contra dos ni en red.
 
 ## Desarrollo
 
 | Archivo | Qué es |
 |---|---|
 | `truco.py` | Juego: reglas (`ManoTruco`), CPU, tablero, teclado y voces |
-| `cartas_imagen.py` | Cartas como imagen: kitty, Sixel y bloques |
+| `anotador.py` | Anotador de fósforos: panel lateral y versión compacta |
+| `cartas_imagen.py` | Cartas y fósforos como imagen: kitty, Sixel y bloques |
 | `tests/` | Tests con `unittest` |
 | `tools/` | Generación de cartas y voces, y robot de capturas |
 
@@ -150,7 +171,8 @@ tomas que no se entienden.
 ### Capturas y vistas previas
 
 `docs/juego_*.png` son capturas reales (semilla 4) hechas con `tools/robot_partida.py`
-(ver su ayuda; usa Hyprland y `grim`). `docs/preview*` se regeneran con
+(ver su ayuda; usa Hyprland y `grim`). Para fijar el tanteador, el juego acepta
+`--puntos VOS,CPU` (las capturas usan `7,18`, y `28,23` las del anotador). `docs/preview*` se regeneran con
 `python3 docs/generar_preview.py`. Para medir tiempos de dibujo:
 `TRUCO_MEDIR=/tmp/frames.log python3 truco.py`.
 

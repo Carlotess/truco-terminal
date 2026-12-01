@@ -1,18 +1,11 @@
-=== TABLERO (84x45) ===
-  TRUCO ARGENTINO │ VOS: 7/15 │ CPU: 9/15 │ MANO: CPU │ 2 pts (TRUCO) │ ¿RETRUCO?
+=== TABLERO (84x38) ===
+  TRUCO ARGENTINO │ VOS: 7/30 │ CPU: 18/30 │ MANO: CPU │ 2 pts (TRUCO) │ ¿RETRUCO?
+                 MALAS         BUENAS                  MALAS         BUENAS
+               ─   ─      ┃                          ─   ─   ─  ┃  ─
+       VOS 7  │╱│ │    ·  ┃  ·   ·   ·       CPU 18 │╱│ │╱│ │╱│ ┃ │ │  ·   ·
+               ─          ┃                          ─   ─   ─  ┃
   Ronda 2/3  │  [R1: CPU]  [R2: ---]  [R3: ---]
-                                   MANO DE LA CPU
-                                 ┌───────────────┐
-                                 │╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳│
-                                 │╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳│
-                                 │╳╳┌─────────┐╳╳│
-                                 │╳╳│         │╳╳│
-                                 │╳╳│  TRUCO  │╳╳│
-                                 │╳╳│         │╳╳│
-                                 │╳╳└─────────┘╳╳│
-                                 │╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳│
-                                 │╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳│
-                                 └───────────────┘
+                               MANO DE LA CPU:  [╳╳╳]
 
                              CPU                    VOS
                       ┌───────────────┐      ╭╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╮

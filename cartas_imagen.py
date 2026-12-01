@@ -188,17 +188,18 @@ def _tablas(c):
     return t
 
 
-def a_sixel(w, h, idx, paleta):
+def a_sixel(w, h, idx, paleta, transparente=None):
     """Píxeles indexados -> Sixel. Por banda de 6 filas y por color, los 6 bits de cada
     columna se arman con translate + OR de enteros grandes (rápido en CPython)."""
     partes = [f'\033P0;1;0q"1;1;{w};{h}']
-    for c in sorted(set(idx)):
+    usados = set(idx) - {transparente}          # P2=1: lo no pintado deja ver el fondo
+    for c in sorted(usados):
         r, g, b = paleta[c]
         partes.append(f"#{c};2;{r * 100 // 255};{g * 100 // 255};{b * 100 // 255}")
     for banda in range(0, h, 6):
         filas = [idx[(banda + k) * w:(banda + k + 1) * w] for k in range(6) if banda + k < h]
         lineas = []
-        for c in set(b"".join(filas)):
+        for c in set(b"".join(filas)) - {transparente}:
             t = _tablas(c)
             acum = 0
             for k, fila in enumerate(filas):
@@ -208,6 +209,49 @@ def a_sixel(w, h, idx, paleta):
         partes.append(b"$".join(lineas).decode("ascii") + "-")
     partes.append("\033\\")
     return "".join(partes)
+
+
+# ==========================================================
+# Palitos del anotador (fósforos generados)
+# ==========================================================
+# índices: 0 transparente, madera clara/sombra, cabeza roja, y lo mismo recién sumado
+PALETA_PALITOS = [(0, 0, 0), (232, 196, 128), (170, 128, 72), (214, 48, 40),
+                  (90, 250, 255), (20, 170, 200), (255, 96, 72)]
+
+
+def palitos(estados, w, h):
+    """Píxeles indexados de un cuadrado del anotador: fósforos con cabeza roja.
+
+    estados: 5 valores (0 no está, 1 anotado, 2 recién sumado) en el orden izquierdo,
+    arriba, derecho, abajo, diagonal."""
+    lado = round(min(w, h) * 0.84)           # margen: los cuadrados vecinos no se tocan
+    x0, y0 = (w - lado) / 2, (h - lado) / 2
+    x1, y1 = x0 + lado, y0 + lado
+    g, d = lado * 0.08, lado * 0.13
+    radio = max(1.2, lado * 0.05)
+    cabeza = radio * 1.8
+    trazos = [((x0, y1 - g), (x0, y0 + g)), ((x0 + g, y0), (x1 - g, y0)),
+              ((x1, y0 + g), (x1, y1 - g)), ((x1 - g, y1), (x0 + g, y1)),
+              ((x0 + d, y1 - d), (x1 - d, y0 + d))]       # (cola, cabeza)
+    pix = bytearray(w * h)
+    for estado, ((ax, ay), (bx, by)) in zip(estados, trazos):
+        if not estado:
+            continue
+        clara, sombra, roja = (1, 2, 3) if estado == 1 else (4, 5, 6)
+        dx, dy = bx - ax, by - ay
+        largo2 = dx * dx + dy * dy
+        for y in range(max(0, int(min(ay, by) - cabeza - 1)), min(h, int(max(ay, by) + cabeza + 2))):
+            for x in range(max(0, int(min(ax, bx) - cabeza - 1)), min(w, int(max(ax, bx) + cabeza + 2))):
+                px, py = x + 0.5 - ax, y + 0.5 - ay
+                if (px - dx) ** 2 + (py - dy) ** 2 <= cabeza * cabeza:
+                    pix[y * w + x] = roja
+                    continue
+                t = min(1.0, max(0.0, (px * dx + py * dy) / largo2))
+                if (px - t * dx) ** 2 + (py - t * dy) ** 2 <= radio * radio:
+                    # mitad de abajo / derecha en sombra, para que se vea redondo
+                    lado_sombra = (px - t * dx) + (py - t * dy) > radio * 0.3
+                    pix[y * w + x] = sombra if lado_sombra else clara
+    return bytes(pix)
 
 
 class Trabajador:
@@ -343,6 +387,19 @@ def tamano_celda(fd):
     return None
 
 
+def _transmitir_kitty(datos, formato, w, h, img_id):
+    """Transmisión (a=t) de datos zlib+base64 en trozos de 4096."""
+    trozos = [datos[i:i + 4096] for i in range(0, len(datos), 4096)]
+    salida = []
+    for n, t in enumerate(trozos):
+        mas = 1 if n < len(trozos) - 1 else 0
+        if n == 0:
+            salida.append(f"\033_Ga=t,f={formato},o=z,s={w},v={h},i={img_id},q=2,m={mas};{t}\033\\")
+        else:
+            salida.append(f"\033_Gm={mas};{t}\033\\")
+    return "".join(salida)
+
+
 # ==========================================================
 # Motor: lo que usa truco.py
 # ==========================================================
@@ -361,6 +418,7 @@ class Motor:
         self._kitty_ids = {}
         self._kitty_enviadas = set()
         self._bloques = {}
+        self._palitos = {}               # sixel: secuencia; kitty: transmisión de datos
 
     # --- medidas ---
     @property
@@ -401,6 +459,36 @@ class Motor:
                                       lambda: self._sixel(clave, pw, ph), urgente=urgente)
         return None
 
+    def palitos(self, estados, cols, filas):
+        """Secuencia de un cuadrado del anotador, o None si el modo no usa imágenes.
+
+        Son chicos (se generan en el momento, una vez por combinación)."""
+        if self.modo == "sixel":
+            pw, ph = self._px(cols, filas)
+            k = ("sixel", estados, pw, ph)
+            seq = self._palitos.get(k)
+            if seq is None:
+                seq = self._palitos[k] = a_sixel(pw, ph, palitos(estados, pw, ph),
+                                                 PALETA_PALITOS, transparente=0)
+            return seq
+        if self.modo != "kitty":
+            return None
+        pw, ph = self._px(cols, filas)
+        clave = "palitos-%s-%dx%d" % ("".join(map(str, estados)), pw, ph)
+        if clave not in self._kitty_ids:
+            self._kitty_ids[clave] = 7100 + len(self._kitty_ids)
+        img_id = self._kitty_ids[clave]
+        envio = ""
+        if clave not in self._kitty_enviadas:
+            datos = self._palitos.get(clave)
+            if datos is None:
+                colores = [bytes(4)] + [bytes(c) + b"\xff" for c in PALETA_PALITOS[1:]]
+                rgba = b"".join([colores[i] for i in palitos(estados, pw, ph)])
+                datos = self._palitos[clave] = base64.standard_b64encode(zlib.compress(rgba, 1)).decode("ascii")
+            envio = _transmitir_kitty(datos, 32, pw, ph, img_id)
+            self._kitty_enviadas.add(clave)
+        return envio + f"\033_Ga=p,i={img_id},c={cols},r={filas},C=1,q=2\033\\"
+
     def _px(self, cols, filas):
         cw, ch = self.celda
         return cols * cw, (filas * ch) // 6 * 6       # múltiplo de 6: no invade la fila siguiente
@@ -425,16 +513,7 @@ class Motor:
     def _payload_kitty(self, clave):
         w, h, rgb = self.baraja.rgb(clave)
         datos = base64.standard_b64encode(zlib.compress(rgb, 1)).decode("ascii")
-        img_id = self._kitty_ids[clave]
-        trozos = [datos[i:i + 4096] for i in range(0, len(datos), 4096)]
-        salida = []
-        for n, t in enumerate(trozos):
-            mas = 1 if n < len(trozos) - 1 else 0
-            if n == 0:
-                salida.append(f"\033_Ga=t,f=24,o=z,s={w},v={h},i={img_id},q=2,m={mas};{t}\033\\")
-            else:
-                salida.append(f"\033_Gm={mas};{t}\033\\")
-        return "".join(salida)
+        return _transmitir_kitty(datos, 24, w, h, self._kitty_ids[clave])
 
     def _kitty(self, clave, cols, filas):
         if clave not in self._kitty_ids:
