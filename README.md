@@ -53,6 +53,7 @@ Gana el primero que llega a 30 puntos (15 malas y 15 buenas). Para una partida c
 | `--a 30\|15` | A cuántos puntos es la partida (por defecto 30) |
 | `--sin-voz` | Sin cantos hablados (las cartas siguen sonando) |
 | `--sin-efectos` | Sin sonido de cartas |
+| `--desliz A\|B\|C` | Estilo del sonido de las cartas (por defecto `B`) |
 | `--probar-voces [cantos\|todas]` | Reproduce los cantos y los efectos uno por uno y sale |
 | `--reproductor <nombre>` | Forzar un reproductor de audio |
 | `--salida-tty` | Dibujar en `/dev/tty` |
@@ -60,8 +61,17 @@ Gana el primero que llega a 30 puntos (15 malas y 15 buenas). Para una partida c
 
 ## Sonido
 
-Cada carta que llega a la mesa, tuya o de la CPU, suena con un desliz de naipe (cuatro
-variantes que se alternan al azar), y al repartir suena el mazo. Los efectos salen por un
+Cada carta que llega a la mesa, tuya o de la CPU, suena como un naipe que se arrastra sobre
+el paño (tres variantes que se alternan al azar), y al repartir se oyen las cartas saliendo
+del mazo. Hay tres estilos, elegibles con `--desliz`:
+
+| Estilo | Cómo suena | Para escuchar |
+|---|---|---|
+| `A` | Paño suave: roce parejo y corto, sin apoyo | [desliz_A.m4a](docs/desliz_A.m4a) |
+| `B` (por defecto) | Barrido de agudo a grave, con apoyo muy suave | [desliz_B.m4a](docs/desliz_B.m4a) |
+| `C` | Arrastre largo, grave y aireado, con un poco de sala | [desliz_C.m4a](docs/desliz_C.m4a) |
+
+Los tres seguidos: [comparacion_deslices.m4a](docs/comparacion_deslices.m4a). Los efectos salen por un
 canal aparte, así que no cortan ni demoran los cantos. La CPU espera medio segundo antes de
 tirar su carta para que se vean y se oigan llegar por separado. En Windows, `winsound` no
 mezcla: si hay un canto sonando, el efecto se omite.
@@ -184,10 +194,11 @@ tomas que no se entienden.
 ### Regenerar los efectos
 
 ```sh
-python3 tools/generar_efectos.py
+python3 tools/generar_efectos.py --comparacion docs
 ```
 
-Son sintéticos (ruido filtrado), sin dependencias y con semilla fija.
+Son sintéticos (ruido filtrado), sin dependencias y con semilla fija. `--comparacion` (opcional,
+requiere `ffmpeg`) arma los `.m4a` de escucha.
 
 ### Capturas y vistas previas
 

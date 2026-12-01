@@ -1,6 +1,6 @@
 # Efectos de naipes: origen y licencia
 
-`desliz_1.wav` … `desliz_4.wav` y `reparto.wav` son **sintéticos**: los genera
+`desliz_{A,B,C}_{1,2,3}.wav` y `reparto.wav` (y los `docs/*desliz*.m4a` de escucha) son **sintéticos**: los genera
 [`tools/generar_efectos.py`](../../tools/generar_efectos.py) a partir de ruido filtrado y
 envolventes, con semilla fija. No contienen grabaciones ni muestras de terceros.
 

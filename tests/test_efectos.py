@@ -12,7 +12,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import truco  # noqa: E402
 from truco import Efectos, Terminal, Voces  # noqa: E402
 
-NOMBRES = truco.DESLICES + (truco.REPARTO,)
+DESLICES = tuple(n for e in truco.ESTILOS_DESLIZ for n in truco.variantes_desliz(e))
+NOMBRES = DESLICES + (truco.REPARTO,)
 
 
 class Anota(Efectos):
@@ -41,11 +42,15 @@ class TestArchivos(unittest.TestCase):
                 if sys.byteorder == "big":
                     muestras.byteswap()
                 pico = max(abs(v) for v in muestras)
-                self.assertTrue(3000 < pico < 20000, pico)      # audible y por debajo de las voces
+                self.assertTrue(3000 < pico < 17000, pico)      # audible y por debajo de las voces
+                # entra y sale sin clics, y no arranca de golpe
+                self.assertLess(max(abs(v) for v in muestras[:48] + muestras[-48:]), pico * 0.03)
+                self.assertLess(max(abs(v) for v in muestras[:480]), pico * 0.35)
                 if nombre == truco.REPARTO:
-                    self.assertTrue(0.5 < dur < 1.2, dur)
+                    self.assertTrue(0.8 < dur < 1.3, dur)
                 else:
-                    self.assertTrue(0.15 <= dur <= 0.35, dur)
+                    minimo, maximo = {"A": (0.35, 0.5), "B": (0.4, 0.6), "C": (0.6, 0.95)}[nombre.split("_")[1]]
+                    self.assertTrue(minimo <= dur <= maximo, dur)
 
 
 class TestEleccion(unittest.TestCase):
@@ -53,8 +58,15 @@ class TestEleccion(unittest.TestCase):
         e = Anota(mudas(), rng=random.Random(1))
         for _ in range(200):
             e.desliz()
-        self.assertEqual(set(e.sonidos), set(truco.DESLICES))
+        self.assertEqual(set(e.sonidos), set(truco.variantes_desliz("B")))
         self.assertTrue(all(a != b for a, b in zip(e.sonidos, e.sonidos[1:])))
+
+    def test_cada_estilo_usa_sus_sonidos(self):
+        for estilo in truco.ESTILOS_DESLIZ:
+            e = Anota(mudas(), estilo=estilo, rng=random.Random(2))
+            for _ in range(30):
+                e.desliz()
+            self.assertEqual(set(e.sonidos), set(truco.variantes_desliz(estilo)))
 
     def test_apagados_no_suenan(self):
         e = Anota(mudas(), activos=False)
@@ -106,7 +118,7 @@ class TestReproduccion(unittest.TestCase):
             self.assertIsNone(proc_voz.poll())  # el desliz no cortó la voz
             lineas = open(registro).read().split()
             self.assertEqual(len(lineas), 2, lineas)    # y no esperó a que terminara
-            self.assertGreater(float(lineas[1]), 1.2 + 0.15)
+            self.assertGreater(float(lineas[1]), 1.2 + 0.4)
             e.esperar()
             v.esperar()
 
@@ -141,7 +153,7 @@ class TestEnLaPartida(unittest.TestCase):
         finally:
             truco.ManoTruco._jugar, truco.ManoTruco.__init__ = jugar, iniciar
         self.assertEqual({"J", "C"}, set(jugadas))
-        self.assertEqual(sum(s in truco.DESLICES for s in e.sonidos), len(jugadas))
+        self.assertEqual(sum(s in DESLICES for s in e.sonidos), len(jugadas))
         self.assertEqual(e.sonidos.count(truco.REPARTO), len(manos))
 
 
