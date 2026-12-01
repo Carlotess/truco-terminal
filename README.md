@@ -1,27 +1,93 @@
 # Truco de terminal
 
-Truco argentino 1 vs CPU en la terminal. Python 3 estándar, sin dependencias.
+**In English:** *Truco argentino* (the classic Argentine trick-taking card game), 1 player vs
+CPU, in your terminal. Plain Python 3.8+ with no dependencies, real 1878 Spanish deck
+images (kitty graphics protocol or Sixel, with a block/ASCII fallback) and spoken calls.
+Game UI and docs are in Spanish. Run it with `python3 truco.py`. MIT licensed.
+
+Truco argentino 1 vs CPU en la terminal, con cartas de la baraja Fournier de 1878 y cantos
+hablados. Python estándar, sin dependencias.
+
+![Mesa con una ronda resuelta, cartas dibujadas en ghostty](docs/juego_ghostty_mesa.png)
+
+## Requisitos
+
+- Python 3.8 o más nuevo. No hace falta instalar ningún paquete.
+- Una terminal con colores. Para ver las cartas como imagen, ver
+  [Terminales](#terminales).
+- Para las voces (opcional), algún reproductor: `pw-play`, `paplay`, `aplay`, `ffplay` o
+  `mpv` en Linux; `afplay` en macOS; en Windows se usa `winsound`.
+
+Está probado en Linux, en foot y ghostty. En macOS y Windows debería andar, pero no se probó.
+
+## Cómo jugar
 
 ```sh
-python3 truco.py            # con voces
-python3 truco.py --sin-voz  # sin voces (o tecla [V] durante la partida)
-python3 -m unittest discover -s tests
+git clone https://github.com/Carlotess/truco-terminal.git
+cd truco-terminal
+python3 truco.py
 ```
+
+Gana el primero que llega a 15 puntos.
+
+### Teclas (sin Enter)
+
+| Tecla | Acción |
+|---|---|
+| `1` `2` `3` | Jugar esa carta |
+| `E` | Envido (también "el envido está primero" ante un truco) |
+| `T` | Truco; ante un canto, quiero retruco / quiero vale cuatro |
+| `S` / `N` | Quiero / no quiero |
+| `M` | Irse al mazo |
+| `V` | Voz sí / no |
+| `C` | Cambiar el modo de las cartas |
+| `Ctrl+C` | Salir |
+
+### Opciones
+
+| Opción | Efecto |
+|---|---|
+| `--cartas auto\|kitty\|sixel\|bloques\|ascii` | Cómo dibujar las cartas (por defecto `auto`) |
+| `--sin-voz` | Sin cantos hablados |
+| `--probar-voces [cantos\|todas]` | Reproduce los cantos uno por uno y sale |
+| `--reproductor <nombre>` | Forzar un reproductor de audio |
+| `--salida-tty` | Dibujar en `/dev/tty` |
+| `--semilla N` | Mazo reproducible: la misma semilla reparte lo mismo |
+
+## Terminales
+
+Con `--cartas auto` el juego le pregunta a la terminal qué soporta y usa el primero que
+tenga: kitty > Sixel > bloques.
+
+| Modo | Terminales | Cómo se ve |
+|---|---|---|
+| `kitty` | kitty, ghostty (probado), WezTerm y otras con el protocolo gráfico de kitty | Imagen real |
+| `sixel` | foot (probado), mlterm y otras que anuncien Sixel | Imagen, 64 colores |
+| `bloques` | Cualquiera con color verdadero | La imagen aproximada con cuartos de bloque |
+| `ascii` | Cualquiera | Cartas dibujadas con texto |
+
+Dentro de tmux, screen o por SSH no se intentan imágenes: se usan bloques. Las cartas se
+achican según el tamaño de la ventana y, si no entran, se usa un tablero de texto compacto.
+La carta que ganó la ronda lleva marco dorado y la etiqueta "▲ GANA".
+
+| foot (Sixel) | Texto |
+|---|---|
+| ![Reparto en foot con Sixel](docs/juego_foot_reparto.png) | ![Tablero de texto](docs/preview_tablero.png) |
 
 Si algo captura la salida estándar (un pipe o un hook del shell) pero la entrada sigue
 siendo la terminal, el juego se dibuja en `/dev/tty`. `--salida-tty` o `TRUCO_SALIDA_TTY=1`
 lo fuerzan; `TRUCO_SALIDA_TTY=0` lo desactiva (en Windows no aplica).
 
-Teclas (sin Enter): `1-3` jugar carta, `E` envido, `T` truco/retruco/vale cuatro,
-`M` mazo; ante un canto `S` quiero, `N` no quiero, `T` quiero retruco / vale cuatro,
-`E` "el envido está primero"; `V` voz sí/no.
+## Problemas de audio
 
-Si las voces no se oyen o se cortan: `python3 truco.py --probar-voces` reproduce cada
-canto mostrando texto, archivo y reproductor, y deja el detalle en
-`~/.cache/truco/voces.log`. Si tu audio sale por un sink de
-red con buffer grande se puede alargar la cola de silencio: `TRUCO_VOZ_COLA=2 python3 truco.py`.
+`python3 truco.py --probar-voces` reproduce cada canto mostrando texto, archivo y
+reproductor, y deja el detalle en `~/.cache/truco/voces.log`. Si tu audio sale por un sink
+de red con buffer grande y los cantos se cortan, alargá la cola de silencio:
+`TRUCO_VOZ_COLA=2 python3 truco.py`.
 
-## Reglas implementadas
+## Reglas
+
+Implementadas:
 
 - La mano alterna en cada reparto. La 1ª ronda la empieza el mano; las siguientes, el
   ganador de la anterior (con parda, el mano).
@@ -34,47 +100,72 @@ red con buffer grande se puede alargar la cola de silencio: `TRUCO_VOZ_COLA=2 py
 - Truco (2), retruco (3), vale cuatro (4): sube solo quien aceptó el canto anterior;
   se puede contestar "quiero retruco" / "quiero vale cuatro" directamente. No querido:
   quien cantó suma el valor anterior (1, 2 o 3).
-- **Irse al mazo:** el rival suma lo que vale la mano en ese momento (1, o el truco
+- Irse al mazo: el rival suma lo que vale la mano en ese momento (1, o el truco
   querido). Si es en la 1ª ronda con el envido todavía disponible (sin cantar y sin
   truco querido), el rival suma 1 punto más por el envido.
 - El partido termina apenas alguien llega a 15, aunque sea por el envido.
-- Sin flor, real envido ni falta envido (por ahora).
 
-## Voces
+Todavía faltan: **real envido**, **falta envido** y **flor**. Tampoco hay partidas a 30,
+de a dos contra dos ni en red.
 
-`assets/voces/vos/` (Piper `es_MX-claude-high`, aguda) y `assets/voces/cpu/`
-(`es_ES-davefx-medium`, grave), WAV 16 kHz mono. Se eligieron transcribiendo cada audio
-con Whisper: 99 de 104 frases se entienden (con las voces anteriores, `es_AR-daniela-high`
-y `es_MX-ald-medium`, eran 68 de 104). El juego solo reproduce archivos con el primer
-reproductor disponible (pw-play, paplay, aplay, ffplay, mpv; afplay en macOS;
-winsound en Windows), en un hilo aparte. Para regenerarlos ver
-`tools/generar_voces.py`.
+## Desarrollo
 
-## Cartas con imágenes
+| Archivo | Qué es |
+|---|---|
+| `truco.py` | Juego: reglas (`ManoTruco`), CPU, tablero, teclado y voces |
+| `cartas_imagen.py` | Cartas como imagen: kitty, Sixel y bloques |
+| `tests/` | Tests con `unittest` |
+| `tools/` | Generación de cartas y voces, y robot de capturas |
+
+### Tests
 
 ```sh
-python3 truco.py                  # detecta: kitty (ghostty) > sixel (foot) > bloques > ascii
-python3 truco.py --cartas bloques # forzar: auto | kitty | sixel | bloques | ascii
+python3 -m unittest discover -s tests
 ```
 
-En partida, `[C]` rota entre los modos que la terminal soporta. Dentro de tmux, screen
-o por SSH no se intentan imágenes: usa bloques (cuartos de bloque en truecolor). Las
-cartas se achican según el tamaño de la ventana; si no entran, se usa el tablero de
-texto compacto. La carta que ganó la ronda lleva marco dorado y la etiqueta "▲ GANA".
+### Regenerar las cartas
 
-Las imágenes son de la baraja **Heraclio Fournier 1878** (dominio público, ver
-`assets/cartas/LICENCIA.md`), preparadas una sola vez con Pillow por
-`tools/preparar_cartas.py` en `assets/cartas/fournier.dat`; el juego es Python
-estándar (`cartas_imagen.py`). El Sixel se codifica en Python puro en segundo plano
-(mientras tanto la carta se ve en bloques) y se guarda en `~/.cache/truco/sixel/`.
+`assets/cartas/fournier.dat` se prepara una sola vez con Pillow a partir de los escaneos de
+Wikimedia Commons:
 
-Capturas reales (semilla 4: reparto, mesa con la ronda resuelta y fin de mano):
-`docs/juego_foot_*.png` (sixel) y `docs/juego_ghostty_*.png` (kitty). Se regeneran
-con `tools/robot_partida.py` desde la terminal a capturar (ver su ayuda).
-Para medir tiempos: `TRUCO_MEDIR=/tmp/frames.log python3 truco.py`.
+```sh
+python3 -m venv /tmp/venv-cartas && /tmp/venv-cartas/bin/pip install pillow
+/tmp/venv-cartas/bin/python tools/preparar_cartas.py --origen <carpeta con los escaneos>
+```
 
-## Vistas previas
+Los nombres de archivo esperados están en `assets/cartas/LICENCIA.md`.
 
-`docs/preview.ansi` (`cat` en una terminal), `docs/preview.txt`,
-`docs/preview_tablero.png`, `docs/preview_cartas.png`; se regeneran con
-`python3 docs/generar_preview.py`.
+### Regenerar las voces
+
+```sh
+python3 -m venv /tmp/venv-piper && /tmp/venv-piper/bin/pip install piper-tts faster-whisper
+mkdir -p /tmp/piper-voces && (cd /tmp/piper-voces && \
+    /tmp/venv-piper/bin/python -m piper.download_voices es_ES-sharvard-medium es_ES-davefx-medium)
+/tmp/venv-piper/bin/python tools/generar_voces.py --modelos /tmp/piper-voces --verificar
+```
+
+Requiere `ffmpeg`. `--verificar` es opcional: transcribe cada audio con Whisper y repite las
+tomas que no se entienden.
+
+### Capturas y vistas previas
+
+`docs/juego_*.png` son capturas reales (semilla 4) hechas con `tools/robot_partida.py`
+(ver su ayuda; usa Hyprland y `grim`). `docs/preview*` se regeneran con
+`python3 docs/generar_preview.py`. Para medir tiempos de dibujo:
+`TRUCO_MEDIR=/tmp/frames.log python3 truco.py`.
+
+Para proponer cambios, ver [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Créditos y licencias
+
+- **Código:** [MIT](LICENSE), © 2026 Carlos Juarez.
+- **Cartas:** baraja española de **Heraclio Fournier** (Vitoria, 1878), diseñada por Ignacio
+  Díaz Olano y Emilio Soubrier. Dominio público; digitalización en Wikimedia Commons del
+  ejemplar del Museo Fournier de Naipes de Álava. Detalle en
+  [`assets/cartas/LICENCIA.md`](assets/cartas/LICENCIA.md).
+- **Voces:** audio sintetizado con [Piper](https://github.com/OHF-Voice/piper1-gpl).
+  "Vos" usa `es_ES-sharvard-medium`, entrenada con *The Sharvard Corpus* (**CC BY 3.0**);
+  la CPU usa `es_ES-davefx-medium` (**CC0**). Los audios no quedan bajo MIT: ver
+  [`assets/voces/LICENCIA.md`](assets/voces/LICENCIA.md).
+- Piper (GPL-3.0 en sus versiones actuales) y los modelos de voz solo se usan para generar
+  los audios con `tools/generar_voces.py`; no se redistribuyen ni hacen falta para jugar.

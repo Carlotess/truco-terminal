@@ -1,2 +1,24 @@
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+
+# Entornos virtuales y cachés
+.venv/
+venv*/
+.cache/
+.pytest_cache/
+
+# Logs y archivos temporales
+*.log
+*.tmp
+*~
+.DS_Store
+
+# Modelos de Piper (no se redistribuyen) y prototipos locales
+*.onnx
+*.onnx.json
+/proto/
+
+# Configuración local de herramientas
+.env
+.claude/
