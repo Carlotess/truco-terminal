@@ -1273,15 +1273,19 @@ class Voces:
 # así suena justo cuando aparece la carta, sin esperar la tanda de cantos ni cortarla (el
 # servidor de audio mezcla los dos). Llevan la misma cola de silencio que las voces.
 CARPETA_EFECTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "efectos")
-ESTILOS_DESLIZ = ("A", "B", "C")      # paño suave / barrido / arrastre largo (--desliz)
-ESTILO_DEFECTO = "B"
-REPARTO = "reparto"
+# --desliz: tres grabaciones reales (arrastre / apoyo / roce corto) y el sintético de respaldo
+ESTILOS_DESLIZ = ("real1", "real2", "real3", "B")
+ESTILO_DEFECTO = "real1"
 PAUSA_CARTA = 0.55      # entre una carta y la siguiente de la CPU, para verlas llegar
-PAUSA_REPARTO = 1.15    # después de repartir, antes de que la CPU juegue
+PAUSA_REPARTO = 0.95    # después de repartir, antes de que la CPU juegue
 
 
 def variantes_desliz(estilo):
-    return tuple(f"desliz_{estilo}_{i}" for i in (1, 2, 3))
+    return tuple(f"desliz_{estilo}_{i}" for i in range(1, 4 if estilo == "B" else 5))
+
+
+def nombre_reparto(estilo):
+    return "reparto_B" if estilo == "B" else "reparto_real"
 
 
 class Efectos:
@@ -1292,6 +1296,7 @@ class Efectos:
     def __init__(self, voces, activos=True, carpeta=CARPETA_EFECTOS, rng=None,
                  estilo=ESTILO_DEFECTO):
         self.variantes = variantes_desliz(estilo)
+        self.reparto = nombre_reparto(estilo)
         self.voces = voces              # de acá salen el reproductor, la cola y el log
         self.activos = activos
         self.deshabilitados = not activos       # --sin-efectos: [V] no los vuelve a prender
@@ -1315,7 +1320,7 @@ class Efectos:
 
     def repartir(self):
         if self.activos:
-            self.sonar(REPARTO)
+            self.sonar(self.reparto)
 
     def sonar(self, nombre):
         import threading
@@ -1483,7 +1488,7 @@ def probar_voces(voces, todas=False, salida=sys.stdout, efectos=None):
     if efectos is not None:
         p()
         p("Efectos de cartas:")
-        for nombre in efectos.variantes + (REPARTO,):
+        for nombre in efectos.variantes + (efectos.reparto,):
             total += 1
             try:
                 rc, err, util, _ = efectos.reproducir(nombre)
@@ -1491,7 +1496,7 @@ def probar_voces(voces, todas=False, salida=sys.stdout, efectos=None):
                 rc, err, util = -1, f"{type(e).__name__}: {e}", 0
             fallos += rc != 0
             estado = f"{FG_GREEN}ok{RESET}" if rc == 0 else f"{FG_RED}FALLÓ rc={rc}{RESET}"
-            p(f"  {nombre:10} {estado}  {util:.2f}s" + (f"  {err}" if err else ""))
+            p(f"  {nombre:16} {estado}  {util:.2f}s" + (f"  {err}" if err else ""))
             voces.anotar(f"PRUEBA {'ok' if rc == 0 else 'ERROR'} efectos/{nombre}.wav rc={rc} {err}")
     p()
     p(f"Listo: {total - fallos}/{total} sin error del reproductor. "
@@ -2119,8 +2124,9 @@ def main(argv=None):
     ap.add_argument("--sin-voz", action="store_true", help="no reproducir las voces de los cantos")
     ap.add_argument("--sin-efectos", action="store_true",
                     help="no reproducir los sonidos de las cartas")
-    ap.add_argument("--desliz", type=str.upper, choices=ESTILOS_DESLIZ, default=ESTILO_DEFECTO,
-                    help="sonido de las cartas: A paño suave, B barrido (por defecto), C arrastre largo")
+    ap.add_argument("--desliz", type=lambda s: "B" if s.upper() == "B" else s.lower(), choices=ESTILOS_DESLIZ, default=ESTILO_DEFECTO,
+                    help="sonido de las cartas: real1 arrastre (por defecto), real2 apoyo, real3 roce corto "
+                         "(grabaciones), B sintético")
     ap.add_argument("--probar-voces", nargs="?", const="cantos", choices=["cantos", "todas"],
                     help="reproducir cada canto y los efectos en orden y dejar un log en " + LOG_VOCES)
     ap.add_argument("--reproductor", choices=sorted(REPRODUCTORES),

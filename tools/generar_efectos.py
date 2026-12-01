@@ -1,27 +1,18 @@
-"""Genera los efectos de naipes de assets/efectos/ por síntesis (solo biblioteca estándar).
+"""Genera por síntesis el desliz de respaldo "B" (`--desliz B`), solo biblioteca estándar.
 
-No usa grabaciones: cada sonido es ruido rosa/marrón filtrado con envolvente, el roce
-continuo de una carta arrastrándose sobre el paño: entra de a poco, se sostiene y se apaga.
-Hay tres estilos (`--desliz` del juego):
+Los sonidos por defecto del juego son grabaciones reales (tools/procesar_efectos.py); este
+es ruido rosa filtrado con envolvente: un barrido de agudo a grave con un apoyo muy suave.
 
-    A  paño suave: banda fija (~1-4 kHz), ataque lento, caída larga, sin golpe
-    B  barrido: el filtro baja de agudo a grave y la carta se apoya apenas al final
-    C  arrastre largo: más grave y con aire, con una cola corta de sala chica
+    python3 tools/generar_efectos.py [--salida assets/efectos]
 
-    python3 tools/generar_efectos.py [--salida assets/efectos] [--comparacion docs]
-
-La semilla es fija: regenerar da los mismos archivos. `--comparacion` arma además los .m4a
-para escuchar los tres estilos (necesita ffmpeg).
+La semilla es fija: regenerar da los mismos archivos.
 """
 import argparse
 import array
 import math
 import os
 import random
-import shutil
-import subprocess
 import sys
-import tempfile
 import wave
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,12 +20,8 @@ TASA = 48000
 RMS_DB = -23.0          # nivel de los efectos: las voces andan por -15 dBFS
 PICO_DB = -6.0          # y ningún pico pasa de acá
 
-# estilo: tres variantes (semilla, duración en s, ataque en s, banda inicial Hz, banda final Hz)
-ESTILOS = {
-    "A": [(101, 0.42, 0.050, 2200, 2000), (102, 0.48, 0.060, 1900, 1700), (103, 0.38, 0.045, 2500, 2300)],
-    "B": [(201, 0.50, 0.055, 3800, 1300), (202, 0.56, 0.065, 3300, 1100), (203, 0.45, 0.050, 4200, 1500)],
-    "C": [(301, 0.60, 0.100, 1500, 1000), (302, 0.66, 0.120, 1300, 900), (303, 0.55, 0.090, 1700, 1100)],
-}
+# tres variantes: (semilla, duración en s, ataque en s, banda inicial Hz, banda final Hz)
+VARIANTES = [(201, 0.50, 0.055, 3800, 1300), (202, 0.56, 0.065, 3300, 1100), (203, 0.45, 0.050, 4200, 1500)]
 
 
 def biquad(x, tipo, frec, q=0.707):
@@ -108,19 +95,15 @@ def envolvente(n, ataque, sosten=0.45, caida=0.72):
     return env
 
 
-def friccion(rng, dur, ataque, f0, f1, q=0.6, marron=0.0, aire=0.0, grano=0.18):
+def friccion(rng, dur, ataque, f0, f1, q=0.8, marron=0.1, grano=0.18):
     """El roce continuo: ruido rosa (con algo de marrón) en una banda ancha que va de f0 a
     f1, con una textura de paño suave (modulación lenta y poco profunda)."""
     n = int(TASA * dur)
     base = ruido_rosa(n, rng)
-    if marron:
-        grave = normalizar(biquad(ruido(n, rng), "bajos", 350), 0.6)
-        base = [b + marron * m for b, m in zip(base, grave)]
+    grave = normalizar(biquad(ruido(n, rng), "bajos", 350), 0.6)
+    base = [b + marron * m for b, m in zip(base, grave)]
     y = biquad(base, "banda", lambda i: f0 * (f1 / f0) ** (i / n), q=q)
     y = biquad(biquad(y, "altos", 350), "bajos", 5500)
-    if aire:
-        soplo = biquad(biquad(ruido(n, rng), "altos", 3000), "bajos", 7000)
-        y = [v + aire * 0.12 * s for v, s in zip(y, soplo)]
     textura = normalizar(biquad(biquad(ruido(n, rng), "bajos", 45), "altos", 8))
     env = envolvente(n, ataque)
     return normalizar([v * e * (1.0 + grano * t) for v, e, t in zip(y, env, textura)])
@@ -142,31 +125,10 @@ def sumar(destino, fuente, desde, ganancia):
         destino[i0 + i] += v * ganancia
 
 
-def sala(rng, x, cola=0.16, ecos=60, mezcla=0.45):
-    """Reverberación corta de sala chica: convolución con ecos difusos al azar."""
-    y = list(x)
-    # los ecos son más opacos que el sonido directo
-    opaco = biquad(x, "bajos", 2600)
-    for _ in range(ecos):
-        t = rng.uniform(0.007, cola)
-        g = rng.choice((-1, 1)) * math.exp(-t / (cola * 0.4)) * mezcla / math.sqrt(ecos / 8)
-        sumar(y, opaco, t, g)
-    n = len(y)
-    nf = int(TASA * 0.05)
-    for i in range(nf):                     # que la cola termine en cero
-        y[n - nf + i] *= 0.5 + 0.5 * math.cos(math.pi * i / (nf - 1))
-    return y
-
-
-def desliz(estilo, semilla, dur, ataque, f0, f1):
+def desliz(semilla, dur, ataque, f0, f1):
     rng = random.Random(semilla)
-    if estilo == "A":
-        y = friccion(rng, dur, ataque, f0, f1, q=0.6)
-    elif estilo == "B":
-        y = friccion(rng, dur, ataque, f0, f1, q=0.8, marron=0.1)
-        sumar(y, apoyo(rng), dur * 0.76, 0.22)
-    else:
-        y = sala(rng, friccion(rng, dur, ataque, f0, f1, q=0.5, marron=0.35, aire=1.0, grano=0.12))
+    y = friccion(rng, dur, ataque, f0, f1)
+    sumar(y, apoyo(rng), dur * 0.76, 0.22)
     return nivelar(y)
 
 
@@ -177,7 +139,7 @@ def reparto(semilla=5):
     t = 0.0
     for _ in range(6):
         f0 = rng.uniform(3200, 4200)
-        sumar(y, friccion(rng, rng.uniform(0.24, 0.28), 0.045, f0, f0 * 0.4, q=0.8, marron=0.1),
+        sumar(y, friccion(rng, rng.uniform(0.24, 0.28), 0.045, f0, f0 * 0.4),
               t, rng.uniform(0.75, 0.95))
         t += rng.uniform(0.14, 0.16)
     sumar(y, apoyo(rng), t + 0.08, 0.2)
@@ -195,48 +157,16 @@ def guardar(ruta, y):
         w.writeframes(datos.tobytes())
 
 
-def comparar(sonidos, carpeta):
-    """Los .m4a para escuchar: tres deslices por estilo, sueltos y todos seguidos."""
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise SystemExit("--comparacion necesita ffmpeg")
-    silencio = lambda seg: [0.0] * int(TASA * seg)  # noqa: E731
-    tandas = {}
-    for estilo, variantes in ESTILOS.items():
-        y = []
-        for i in range(len(variantes)):
-            y += (silencio(0.6) if i else []) + sonidos[f"desliz_{estilo}_{i + 1}"]
-        tandas[estilo] = y
-    todo = []
-    for i, estilo in enumerate(ESTILOS):
-        todo += (silencio(1.2) if i else []) + tandas[estilo]
-    salidas = {f"desliz_{e}": y for e, y in tandas.items()}
-    salidas["comparacion_deslices"] = todo
-    os.makedirs(carpeta, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        for nombre, y in salidas.items():
-            wav = os.path.join(tmp, nombre + ".wav")
-            guardar(wav, silencio(0.3) + y + silencio(0.4))
-            final = os.path.join(carpeta, nombre + ".m4a")
-            subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", wav, "-c:a", "aac", "-b:a", "160k",
-                            "-map_metadata", "-1", "-movflags", "+faststart", final], check=True)
-            print(final)
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--salida", default=os.path.join(RAIZ, "assets", "efectos"))
-    ap.add_argument("--comparacion", help="carpeta donde dejar los .m4a de escucha")
     args = ap.parse_args()
     os.makedirs(args.salida, exist_ok=True)
-    sonidos = {f"desliz_{e}_{i + 1}": desliz(e, *p)
-               for e, variantes in ESTILOS.items() for i, p in enumerate(variantes)}
-    sonidos["reparto"] = reparto()
+    sonidos = {f"desliz_B_{i}": desliz(*p) for i, p in enumerate(VARIANTES, 1)}
+    sonidos["reparto_B"] = reparto()
     for nombre, y in sonidos.items():
         guardar(os.path.join(args.salida, nombre + ".wav"), y)
         print(f"{nombre}.wav  {len(y) / TASA:.3f} s")
-    if args.comparacion:
-        comparar(sonidos, args.comparacion)
 
 
 if __name__ == "__main__":
