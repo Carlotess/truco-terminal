@@ -41,6 +41,10 @@ VOCES = {
 # Piper varía de una toma a otra y en algunas frases cortas se come el comienzo
 # ("Quiero" suena "Tiero"). Con --verificar (requiere faster-whisper) cada audio se
 # transcribe y, si no coincide con el texto, se prueban otras tomas y velocidades.
+# Texto que se le da a Piper cuando la frase escrita no le sale clara (la voz de la CPU
+# dice "de truco" en vez de "retruco"; con la erre doble la pronuncia bien).
+PRONUNCIA = {("cpu", "retruco"): "¡Rretruco!"}
+
 VELOCIDADES_EXTRA = (1.0, 1.15, 1.25, 1.35)
 INTENTOS = 24
 
@@ -109,9 +113,10 @@ def main():
         entendidas = 0
         for clave in claves:
             frase = FRASES[clave]
+            texto = PRONUNCIA.get((carpeta, clave), frase)
             final = os.path.join(destino, clave + ".wav")
             conf = SynthesisConfig(length_scale=velocidad, speaker_id=hablante)
-            _sintetizar(voz, frase, conf, final, ffmpeg)
+            _sintetizar(voz, texto, conf, final, ffmpeg)
             nota = ""
             if oir:
                 bien = _normalizar(oir(final)) == _normalizar(frase)
@@ -120,7 +125,7 @@ def main():
                 for intento in range(0 if bien else INTENTOS):
                     conf = SynthesisConfig(length_scale=velocidades[intento % len(velocidades)],
                                            speaker_id=hablante)
-                    _sintetizar(voz, frase, conf, prueba + ".wav", ffmpeg)
+                    _sintetizar(voz, texto, conf, prueba + ".wav", ffmpeg)
                     if _normalizar(oir(prueba + ".wav")) == _normalizar(frase):
                         os.replace(prueba + ".wav", final)
                         bien = True

@@ -38,6 +38,12 @@ antes daba 38/52 con la misma vara) y `cpu` 45/52. En `vos` se eligió, entre va
 del mismo modelo, una que se entienda; quedan flojas "¡Cinco / Seis / Treinta y uno son
 mejores!".
 
+Los cantos de retruco, vale cuatro, real envido y falta envido se agregaron el 2026-12-01
+con los mismos modelos y la misma vara. Whisper anota "Real en Vido" (`vos`) y "Faltan
+Bido" (`cpu`): es la sinalefa natural de "real envido" y "falta envido" dichos de corrido.
+"¡Retruco!" en `cpu` sale de pasarle a Piper "¡Rretruco!" (ver `PRONUNCIA` en
+`tools/generar_voces.py`); escrito normal, ese modelo dice "de truco".
+
 ## Herramientas
 
 Piper (GPL-3.0 en sus versiones actuales; las primeras eran MIT) y Whisper (usado solo para

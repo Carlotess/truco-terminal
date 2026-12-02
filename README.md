@@ -37,9 +37,18 @@ Gana el primero que llega a 30 puntos (15 malas y 15 buenas). Para una partida c
 | Tecla | Acción |
 |---|---|
 | `1` `2` `3` | Jugar esa carta |
-| `E` | Envido (también "el envido está primero" ante un truco) |
-| `T` | Truco; ante un canto, quiero retruco / quiero vale cuatro |
+| `E` | Envido (también "el envido está primero" ante un truco, o envido envido) |
+| `R` | Real envido |
+| `F` | Falta envido |
+| `T` | Truco, retruco o vale cuatro en tu turno; ante un canto, quiero retruco / quiero vale cuatro |
 | `S` / `N` | Quiero / no quiero |
+
+Abajo solo aparecen los cantos que se pueden hacer en ese momento. Cuando te cantan
+envido, real o falta, podés querer, no querer o subir con lo que siga en la cadena.
+
+En [docs/video_cantos.mp4](docs/video_cantos.mp4) (20 s, con sonido) hay una mano con real
+envido, falta envido, truco, quiero retruco y quiero vale cuatro
+(`python3 truco.py --semilla 266 --puntos 12,16`, teclas `2` `F` `T` `N`).
 | `M` | Irse al mazo |
 | `V` | Sonido: todo → solo efectos → nada |
 | `C` | Cambiar el modo de las cartas |
@@ -142,21 +151,42 @@ Implementadas:
   ganador de la anterior (con parda, el mano).
 - Ganador de la mano: dos rondas; parda en 1ª define la 2ª (y si también es parda, la
   3ª); ganó la 1ª y parda en 2ª o 3ª gana el de la 1ª; tres pardas gana el mano.
-- Envido (vale 2; no querido, 1): solo en 1ª ronda, antes de que el que canta juegue
-  su carta y mientras no haya truco querido. "El envido está primero": a quien le
-  cantan truco en 1ª puede cantar envido antes de contestar. El mano dice sus puntos
-  primero; el pie dice los suyos si son mejores o "son buenas". Empate: gana el mano.
-- Truco (2), retruco (3), vale cuatro (4): sube solo quien aceptó el canto anterior;
-  se puede contestar "quiero retruco" / "quiero vale cuatro" directamente. No querido:
-  quien cantó suma el valor anterior (1, 2 o 3).
+- Envido, real envido y falta envido: solo en 1ª ronda, antes de que el que canta
+  juegue su carta y mientras no haya truco querido. "El envido está primero": a quien
+  le cantan truco en 1ª puede cantar envido, real o falta antes de contestar; resuelto
+  el envido, contesta el truco. El mano dice sus puntos primero; el pie dice los suyos
+  si son mejores o "son buenas". Empate: gana el mano.
+
+  | Cantado | Querido | No querido |
+  |---|---|---|
+  | Envido | 2 | 1 |
+  | Envido envido | 4 | 2 |
+  | Real envido | 3 | 1 |
+  | Envido real envido | 5 | 2 |
+  | Envido envido real envido | 7 | 4 |
+  | Falta envido (sola) | la falta | 1 |
+  | Cualquiera de arriba + falta envido | la falta | lo de esa fila, querido |
+
+  No querido, el que cantó último suma lo acumulado antes de su canto. **La falta**: el
+  que gana el envido suma lo que le falta al que va ganando el partido para llegar a 30
+  (o a 15 con `--a 15`), contado en el momento de querer. Ejemplo: 22 a 12, la falta
+  vale 8; si la gana el de 22, gana el partido, y si la gana el de 12, queda 20 a 22. Es la
+  regla más común; no se separan malas y buenas.
+- Truco (2), retruco (3), vale cuatro (4): sube solo quien aceptó el canto anterior, en
+  su turno y en cualquier ronda (quien cantó no puede volver a subir hasta que el otro
+  suba); se puede contestar "quiero retruco" / "quiero vale cuatro" directamente. No
+  querido: quien cantó suma el valor anterior (1, 2 o 3) y la mano termina.
 - Irse al mazo: el rival suma lo que vale la mano en ese momento (1, o el truco
   querido). Si es en la 1ª ronda con el envido todavía disponible (sin cantar y sin
   truco querido), el rival suma 1 punto más por el envido.
 - El partido termina apenas alguien llega a la meta (30, o 15 con `--a 15`), aunque sea por
   el envido.
 
-Todavía faltan: **real envido**, **falta envido** y **flor**. Tampoco hay partidas de a
-dos contra dos ni en red.
+Todavía falta la **flor**. Tampoco hay partidas de a dos contra dos ni en red.
+
+La CPU decide con sus cartas y su tanto: canta o sube con buen juego, a veces miente
+(un truco o un envido sin nada), no quiere cuando no le conviene y con la falta envido
+mira el marcador (la canta si ganarla le da el partido o si el rival está por ganar).
 
 ## Desarrollo
 
