@@ -1,4 +1,5 @@
-# Servidor dedicado del truco.  docker compose up -d   ·   docker compose logs -f
+# Servidor dedicado del truco para la LAN o una VPN.  docker compose up -d   ·   docker compose logs -f
+# Para internet con playit.gg: compose.playit.yaml (ver deploy/PLAYIT.md).
 # Sin TLS: pensado para la red local o una VPN (Tailscale/ZeroTier). No lo publiques en
 # internet sin revisarlo antes (ver README, «Servidor dedicado»).
 services:
@@ -11,8 +12,11 @@ services:
               "--espera-sala", "${TRUCO_ESPERA_SALA:-15}",
               "--log", "${TRUCO_LOG:-INFO}"]
     ports:
-      # TRUCO_IP=192.168.1.10 escucha solo en esa IP del equipo (por defecto, en todas)
-      - "${TRUCO_IP:-0.0.0.0}:${TRUCO_PUERTO:-4747}:4747/tcp"
+      # Por defecto solo en este equipo (127.0.0.1). Para abrirlo a la LAN a propósito:
+      #   TRUCO_IP=192.168.1.10 docker compose up -d   (la IP de la LAN de este equipo)
+      # o TRUCO_IP=0.0.0.0 para todas las interfaces. Docker publica el puerto por encima
+      # de ufw/firewalld: lo que se publica acá queda abierto aunque el firewall diga otra cosa.
+      - "${TRUCO_IP:-127.0.0.1}:${TRUCO_PUERTO:-4747}:4747/tcp"
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]

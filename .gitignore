@@ -22,3 +22,8 @@ venv*/
 # Configuración local de herramientas
 .env
 .claude/
+
+# Claves de túneles (playit): nunca en el repo
+*.secret
+playit.secret
+.env.*

@@ -217,13 +217,17 @@ de entorno o un archivo `.env` al lado de `compose.yaml`:
 
 | Variable | Por defecto | Para qué |
 |---|---|---|
-| `TRUCO_IP` | `0.0.0.0` | IP del equipo donde escuchar (por ejemplo, solo la de la LAN o la de Tailscale) |
+| `TRUCO_IP` | `127.0.0.1` | IP del equipo donde escuchar. Por defecto solo el mismo equipo; para abrirlo a la LAN a propósito, la IP de la LAN (o la de Tailscale) del equipo, o `0.0.0.0` para todas |
 | `TRUCO_PUERTO` | `4747` | Puerto publicado en el equipo |
 | `TRUCO_MAX_SALAS` | `50` | Salas a la vez |
 | `TRUCO_ESPERA_SALA` | `15` | Minutos que una sala espera rival |
 | `TRUCO_LOG` | `INFO` | `DEBUG`, `INFO`, `WARNING` o `ERROR` |
 
-Si el equipo tiene firewall, abrí el 4747/tcp como en [En Linux](#en-linux). Para que
+Por defecto el puerto queda solo en el mismo equipo (`127.0.0.1`). Para que lo usen otras
+PCs de la casa, levantalo con la IP de la LAN del equipo, a propósito:
+`TRUCO_IP=192.168.1.10 docker compose up -d`. Ojo: Docker publica los puertos por encima de
+`ufw` y `firewalld`, así que lo que se publique queda abierto aunque el firewall diga otra
+cosa. Si el equipo tiene firewall, abrí el 4747/tcp como en [En Linux](#en-linux). Para que
 otro se conecte desde fuera de tu casa, lo más simple y seguro es que los dos estén en la
 misma VPN (Tailscale o ZeroTier) y usar la IP de la VPN del servidor.
 
@@ -245,7 +249,16 @@ python3 truco_servidor.py --host 0.0.0.0 --puerto 4747 --max-salas 50
 | `--a 30\|15` | A cuántos puntos son los partidos |
 | `--log NIVEL` / `--log-archivo RUTA` | Nivel del registro y archivo (por defecto, a la salida de errores) |
 | `--chequear` | No sirve: consulta al servidor y sale con 0 si contesta (lo usa el healthcheck) |
+| `--proxy-de REDES` | IP o subred (separadas por coma) de un túnel que manda el encabezado PROXY v1/v2. De ahí es obligatorio, y la IP que trae es la que cuenta para los límites. También `TRUCO_PROXY_DE`. 127.0.0.1 nunca lo necesita |
 | `--sala-unica --anunciar` | Una sola sala sin código, que aparece en la lista de la red local (como *Hostear*) |
+
+### En internet con playit.gg
+
+`compose.playit.yaml` levanta el servidor sin publicar puertos, junto con el agente de
+[playit.gg](https://playit.gg), que hace de túnel. El túnel manda el encabezado PROXY con la
+IP real de cada jugador. El agente queda en una red propia sin acceso a la LAN. Los pasos de
+instalación, el firewall, las verificaciones y cómo cortarlo están en
+[deploy/PLAYIT.md](deploy/PLAYIT.md).
 
 ### Seguridad del servidor
 

@@ -3,3 +3,6 @@
 !truco_motor.py
 !truco_red.py
 !truco_servidor.py
+# (por si acaso: las claves nunca entran a la imagen)
+*.secret
+.env

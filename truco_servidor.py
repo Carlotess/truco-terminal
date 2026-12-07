@@ -15,7 +15,9 @@ import argparse
 import asyncio
 import collections
 import hmac
+import ipaddress
 import logging
+import os
 import random
 import secrets
 import sys
@@ -46,7 +48,94 @@ ESPERA_SALA = 15 * 60.0     # servidor dedicado: una sala sin rival vence a los 
 INACTIVIDAD_SALA = 20 * 60.0    # una partida sin ninguna jugada este tiempo se cierra
 VIDA_SALA = 6 * 3600.0      # ninguna sala dura más que esto
 BARRIDO = 15.0              # cada cuánto se revisan vencimientos y se limpian contadores
+ESPERA_PROXY = 5.0          # el encabezado PROXY tiene que llegar entero en este tiempo
+MAX_PROXY_V1 = 107          # largo máximo de la línea PROXY v1 (con \r\n), según la norma
+MAX_PROXY_V2 = 512          # bytes de direcciones y TLV que se aceptan en un encabezado v2
+FIRMA_PROXY_V2 = b"\r\n\r\n\x00\r\nQUIT\n"
 _DEFECTO = object()
+
+
+class ErrorProxy(ValueError):
+    """Encabezado PROXY ausente, truncado o inválido."""
+
+
+def redes_proxy(texto):
+    """"172.30.98.10" o "172.30.98.0/24, fd00::/8" -> [ip_network]. ValueError si no vale."""
+    redes = []
+    for parte in (texto or "").split(","):
+        parte = parte.strip()
+        if parte:
+            redes.append(ipaddress.ip_network(parte, strict=False))
+    return redes
+
+
+def _ip_normal(ip):
+    """ip_address de un texto de peername ("::ffff:1.2.3.4" -> 1.2.3.4, sin %zona)."""
+    a = ipaddress.ip_address(str(ip).split("%", 1)[0])
+    if a.version == 6 and a.ipv4_mapped is not None:
+        a = a.ipv4_mapped
+    return a
+
+
+async def leer_proxy(reader):
+    """Lee el encabezado PROXY (v1 o v2) que manda el túnel antes de cualquier dato y
+    devuelve la IP del cliente de verdad (texto). Lanza ErrorProxy si no hay un encabezado
+    válido de una conexión TCP: sin encabezado, LOCAL, UNKNOWN, UDP o UNIX se rechazan.
+    Lee exactamente el encabezado: lo que sigue (el "hola") queda en el reader."""
+    try:
+        inicio = await reader.readexactly(16)
+    except asyncio.IncompleteReadError:
+        raise ErrorProxy("truncado") from None
+    if inicio[:12] == FIRMA_PROXY_V2:
+        version, comando = inicio[12] >> 4, inicio[12] & 0x0F
+        familia, largo = inicio[13], int.from_bytes(inicio[14:16], "big")
+        if version != 2:
+            raise ErrorProxy("v2_version")
+        if largo > MAX_PROXY_V2:
+            raise ErrorProxy("v2_largo")
+        try:
+            resto = await reader.readexactly(largo)
+        except asyncio.IncompleteReadError:
+            raise ErrorProxy("truncado") from None
+        if comando != 1:
+            raise ErrorProxy("v2_comando")          # LOCAL (0) u otro: no trae el cliente
+        if familia == 0x11 and largo >= 12:         # TCP sobre IPv4
+            ip = ipaddress.IPv4Address(resto[0:4])
+        elif familia == 0x21 and largo >= 36:       # TCP sobre IPv6
+            ip = ipaddress.IPv6Address(resto[0:16])
+        else:
+            raise ErrorProxy("v2_familia")
+        return str(_ip_normal(ip))
+    if not inicio.startswith(b"PROXY "):
+        raise ErrorProxy("sin_encabezado")
+    linea = bytearray(inicio)
+    if b"\r\n" in linea[:-2] or b"\n" in linea[:-1]:
+        raise ErrorProxy("v1_formato")      # demasiado corto para un TCP4/TCP6 de verdad
+    while not linea.endswith(b"\r\n"):
+        if linea.endswith(b"\n"):
+            raise ErrorProxy("v1_formato")
+        if len(linea) >= MAX_PROXY_V1:
+            raise ErrorProxy("v1_largo")
+        try:
+            linea += await reader.readexactly(1)
+        except asyncio.IncompleteReadError:
+            raise ErrorProxy("truncado") from None
+    try:
+        partes = linea[:-2].decode("ascii").split(" ")
+    except UnicodeDecodeError:
+        raise ErrorProxy("v1_texto") from None
+    if len(partes) != 6 or partes[1] not in ("TCP4", "TCP6"):
+        raise ErrorProxy("v1_formato")              # UNKNOWN o basura
+    _, familia, origen, destino, p_origen, p_destino = partes
+    try:
+        ips = [ipaddress.ip_address(origen), ipaddress.ip_address(destino)]
+        puertos = [int(p_origen), int(p_destino)]
+    except ValueError:
+        raise ErrorProxy("v1_direccion") from None
+    if any(ip.version != (4 if familia == "TCP4" else 6) for ip in ips) \
+            or not all(0 <= p <= 65535 and str(p) == t for p, t in zip(puertos, (p_origen, p_destino))):
+        raise ErrorProxy("v1_direccion")
+    return str(_ip_normal(ips[0]))
 
 
 class Conexion:
@@ -341,7 +430,8 @@ class Servidor:
                  max_conexiones=MAX_CONEXIONES, max_por_ip=MAX_POR_IP, max_salas=MAX_SALAS,
                  max_salas_ip=MAX_SALAS_IP, max_nuevas_ip=MAX_NUEVAS_IP,
                  espera_sala=_DEFECTO, inactividad_sala=INACTIVIDAD_SALA, vida_sala=VIDA_SALA,
-                 lista_publica=False, barrido=BARRIDO):
+                 lista_publica=False, barrido=BARRIDO, proxy_de=None,
+                 espera_proxy=ESPERA_PROXY):
         self.host = host
         self.puerto = puerto
         self.sala_unica = sala_unica
@@ -363,6 +453,10 @@ class Servidor:
         self.vida_sala = vida_sala
         self.lista_publica = lista_publica
         self.barrido = barrido
+        # conexiones que llegan por un túnel (playit): de estas redes, el encabezado PROXY
+        # es obligatorio y su IP de origen es la que cuenta para los límites
+        self.proxy_de = redes_proxy(proxy_de) if isinstance(proxy_de, str) else list(proxy_de or [])
+        self.espera_proxy = espera_proxy
         self._barrendero = None
         self._nuevas = collections.defaultdict(collections.deque)
         self.salas = {}
@@ -513,9 +607,42 @@ class Servidor:
         d.append(ahora)
         return len(d) > self.max_nuevas_ip
 
+    def requiere_proxy(self, ip):
+        """True si la conexión viene del túnel y tiene que traer el encabezado PROXY.
+        127.0.0.1 y ::1 nunca (el healthcheck se conecta desde adentro del contenedor)."""
+        if not self.proxy_de:
+            return False
+        try:
+            a = _ip_normal(ip)
+        except ValueError:
+            return False
+        if str(a) in ("127.0.0.1", "::1"):
+            return False
+        return any(a.version == r.version and a in r for r in self.proxy_de)
+
     async def _atender(self, reader, writer):
         con = Conexion(reader, writer)
         self.conexiones_vistas += 1
+        if self.requiere_proxy(con.ip):
+            if len(self.conexiones) >= self.max_conexiones:
+                con.cerrar()
+                return
+            try:
+                real = await asyncio.wait_for(leer_proxy(reader), self.espera_proxy)
+            except asyncio.TimeoutError:
+                motivo = "tiempo"
+            except ErrorProxy as e:
+                motivo = str(e)
+            except (ConnectionError, OSError):
+                motivo = "cortada"
+            else:
+                motivo = None
+            if motivo is not None:
+                log.warning("%s: conexión del túnel sin encabezado PROXY válido (%s): se corta",
+                            con.ip, motivo)
+                con.cerrar()
+                return
+            con.ip = real
         if self._demasiadas_nuevas(con.ip):
             con.cerrar()        # sin contestar: ni siquiera vale la pena
             return
@@ -750,8 +877,11 @@ async def _servir(args):
                         max_salas=args.max_salas, max_conexiones=args.max_conexiones,
                         max_por_ip=args.max_por_ip, max_salas_ip=args.max_salas_ip,
                         espera_sala=None if args.sala_unica else args.espera_sala * 60,
-                        lista_publica=args.lista)
+                        lista_publica=args.lista, proxy_de=args.proxy_de)
     await servidor.iniciar()
+    if servidor.proxy_de:
+        log.info("encabezado PROXY obligatorio desde %s",
+                 ", ".join(str(r) for r in servidor.proxy_de))
     try:
         await asyncio.Event().wait()
     finally:
@@ -806,6 +936,10 @@ def main(argv=None):
     ap.add_argument("--log", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"],
                     help="nivel del registro (va a la salida de errores)")
     ap.add_argument("--log-archivo", metavar="RUTA", help="escribir el registro en este archivo")
+    ap.add_argument("--proxy-de", default=os.environ.get("TRUCO_PROXY_DE", ""), metavar="REDES",
+                    help="IP o subred (separadas por coma) del túnel que manda el encabezado "
+                         "PROXY v1/v2: de ahí es obligatorio y su IP de origen es la que cuenta "
+                         "(por defecto TRUCO_PROXY_DE; vacío: ninguna)")
     ap.add_argument("--chequear", action="store_true",
                     help="no servir: consultar al servidor de --host/--puerto y salir con 0 si "
                          "contesta (healthcheck)")
@@ -815,6 +949,10 @@ def main(argv=None):
     if args.chequear:
         host = "127.0.0.1" if args.host in ("", "0.0.0.0", "::") else args.host
         return chequear(host, args.puerto)
+    try:
+        args.proxy_de = redes_proxy(args.proxy_de)
+    except ValueError:
+        ap.error("--proxy-de: IP o subred inválida")
     if args.max_conexiones is None:
         args.max_conexiones = 2 * args.max_salas + 16
     if args.log_archivo:        # (basicConfig recién acepta encoding desde 3.9)
