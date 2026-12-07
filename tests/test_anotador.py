@@ -143,6 +143,8 @@ class TestImagenPalitos(unittest.TestCase):
         self.assertNotIn("a=t", dos)
         m.kitty_olvidar()
         self.assertIn("a=t,f=32", m.palitos((1,) * 5, 7, 3))
+        for modo in ("bloques", "ascii"):                    # respaldo: líneas Unicode
+            self.assertIsNone(motor(modo).palitos((1,) * 5, 7, 3))
 
 
 def con_puntos(j=7, c=18, meta=30):

@@ -13,7 +13,7 @@ import anotador
 
 try:
     import cartas_imagen
-except ImportError:
+except ImportError:          # sin el módulo de imágenes: cartas de texto (ascii)
     cartas_imagen = None
 
 # ==========================================
@@ -33,6 +33,20 @@ FG_RED = "\033[38;5;203m"
 FG_GREEN = "\033[38;5;84m"
 FG_CYAN = "\033[38;5;51m"
 FG_GRAY = "\033[38;5;250m"
+
+# Cartas de texto (modo ascii)
+BG_CARD = "\033[48;5;230m"      # Marfil / Crema naipe español
+FG_MARCO = "\033[38;5;94m"      # Marco marrón de la carta
+BG_ORO = "\033[48;5;178m"        # Marco dorado de las cartas bravas
+FG_MARCO_BRAVA = "\033[38;5;52m"  # Líneas del marco bravo (granate oscuro)
+
+# Colores por palo (todos con contraste >= 4.5:1 sobre el marfil 230)
+COLOR_PALO = {
+    "Espadas": "\033[38;5;19m",   # Azul cobalto (#0000af)
+    "Bastos":  "\033[38;5;22m",   # Verde bosque (#005f00)
+    "Oros":    "\033[38;5;130m",  # Ámbar oscuro (#af5f00)
+    "Copas":   "\033[38;5;124m",  # Rojo carmesí (#af0000)
+}
 
 # ==========================================
 # ANCHO VISIBLE (sin códigos ANSI)
@@ -127,6 +141,224 @@ class Carta:
 
 
 # ==========================================
+# CARTAS DE TEXTO (modo ascii, del tamaño que pida la mesa)
+# ==========================================
+ARTE_ANCHO = 15            # dibujo completo: entra en una carta de 17 x 11 o más
+ARTE_ALTO = 7
+
+# Símbolo chico (pip) de cada palo, 3 columnas.
+PIP = {
+    "Espadas": "+=>",   # empuñadura, hoja, punta
+    "Bastos":  "o=O",   # mango fino y cabeza nudosa
+    "Oros":    "(@)",   # moneda
+    "Copas":   "\\_/",  # copa
+}
+
+# Columnas (dentro de las 15 interiores) donde empieza cada pip.
+_COL = {"I": 2, "C": 6, "D": 10}
+
+# Disposición de pips por número: fila del arte -> columnas ocupadas.
+# Inspirada en la baraja española: dos columnas laterales y la central.
+DISPOSICION = {
+    2: {1: "C", 5: "C"},
+    3: {0: "C", 3: "C", 6: "C"},
+    4: {1: "ID", 5: "ID"},
+    5: {0: "ID", 3: "C", 6: "ID"},
+    6: {0: "ID", 3: "ID", 6: "ID"},
+    7: {0: "ID", 2: "C", 4: "ID", 6: "ID"},
+}
+
+# Anchos (1): dibujos grandes y distintivos.
+ANCHOS = {
+    "Espadas": [
+        "/\\",
+        "/##\\",
+        "|##|",
+        "|##|",
+        "o===####===o",
+        "|##|",
+        "(())",
+    ],
+    "Bastos": [
+        ".-^^-.",
+        "( o  o )",
+        "\\ oo /",
+        "|o |",
+        "| o|",
+        "|o |",
+        "\\__/",
+    ],
+    "Oros": [
+        ".-----.",
+        ".'  ___  '.",
+        "|  /   \\  |",
+        "| | (@) | |",
+        "|  \\___/  |",
+        "'.       .'",
+        "'-----'",
+    ],
+    "Copas": [
+        ".---------.",
+        "\\ ~~~~~~~ /",
+        "\\       /",
+        "'-._.-'",
+        "| |",
+        "_| |_",
+        "[_____]",
+    ],
+}
+
+# Figuras: sota (10), caballo (11), rey (12).
+# Cada figura es un cuerpo de 9 columnas (filas 0-5) que extiende el brazo
+# hacia la derecha y sostiene el objeto de su palo (5 columnas + 1 de margen). La fila 6
+# lleva el nombre. El pip de la esquina nunca se repite dentro del dibujo.
+CUERPOS = {
+    10: (3, [                # (fila del brazo, líneas)
+        "   .~~.  ",
+        "  (o o)  ",
+        "   \\-/   ",
+        "  /|=|\\__",
+        "   |=|   ",
+        "   / \\   ",
+    ]),
+    11: (1, [
+        "    (o)  ",
+        "    /|\\__",
+        "  _/_|_\\ ",
+        " <o\\____)",
+        "   || || ",
+        "   ^^ ^^ ",
+    ]),
+    12: (3, [
+        "  |\\/\\/| ",
+        "  (o o)  ",
+        "  \\|||/  ",
+        "  /|=|\\__",
+        "  || ||  ",
+        "  /___\\  ",
+    ]),
+}
+NOMBRE_FIGURA = {10: "SOTA", 11: "CABALLO", 12: "REY"}
+
+# Objeto que sostiene cada figura: (fila por donde se agarra, líneas de 5 cols)
+OBJETOS = {
+    "Espadas": (3, ["  ^  ", "  |  ", "  |  ", "-=+=-", "  o  "]),
+    "Bastos":  (3, [" .-. ", "(o o)", " \\o/ ", " |o| ", " | | ", " '-' "]),
+    "Oros":    (1, [" .-. ", "( @ )", " '-' "]),
+    "Copas":   (2, ["\\~~~/", " \\ / ", "  Y  ", " _|_ "]),
+}
+
+# Cartas bravas: llevan marco doble dorado.
+BRAVAS = {(1, "Espadas"), (1, "Bastos"), (7, "Espadas"), (7, "Oros")}
+
+
+def figura(numero, palo):
+    fila_brazo, cuerpo = CUERPOS[numero]
+    agarre, objeto = OBJETOS[palo]
+    desde = min(max(0, fila_brazo - agarre), len(cuerpo) - len(objeto))
+    filas = []
+    for f, linea in enumerate(cuerpo):
+        o = f - desde
+        filas.append(linea + (objeto[o] if 0 <= o < len(objeto) else " " * 5) + " ")
+    filas.append(NOMBRE_FIGURA[numero].center(ARTE_ANCHO))
+    return filas
+
+
+def _centrar_cada(lineas, ancho=ARTE_ANCHO):
+    return [rellenar(l, ancho, "centro") for l in lineas]
+
+
+def arte_carta(numero, palo):
+    """Devuelve ARTE_ALTO líneas de exactamente ARTE_ANCHO columnas visibles."""
+    pip = PIP[palo]
+    if numero == 1:
+        return _centrar_cada(ANCHOS[palo])
+    if numero in CUERPOS:
+        return figura(numero, palo)
+    filas = []
+    disposicion = DISPOSICION[numero]
+    for f in range(ARTE_ALTO):
+        fila = [" "] * ARTE_ANCHO
+        for pos in disposicion.get(f, ""):
+            c = _COL[pos]
+            fila[c:c + len(pip)] = list(pip)
+        filas.append("".join(fila))
+    return filas
+
+
+NOMBRE_CORTO = {1: "ANCHO", 10: "SOTA", 11: "CABALLO", 12: "REY"}
+
+
+def _pips_medianos(numero, palo, ancho, alto):
+    """Los pips de 2 a 7 repartidos en `alto` filas de `ancho` columnas, o None si no
+    entran sin pisarse (hacen falta 11 columnas para tres pips separados)."""
+    if ancho < 11 or alto < 4:
+        return None
+    pip = PIP[palo]
+    x0 = (ancho - 11) // 2
+    col = {"I": x0, "C": x0 + 4, "D": x0 + 8}
+    disp = DISPOSICION[numero]
+    filas_destino = {f: round(f * (alto - 1) / (ARTE_ALTO - 1)) for f in disp}
+    if len(set(filas_destino.values())) != len(disp):
+        return None
+    filas = [[" "] * ancho for _ in range(alto)]
+    for f, posiciones in disp.items():
+        for pos in posiciones:
+            c = col[pos]
+            filas[filas_destino[f]][c:c + 3] = list(pip)
+    return ["".join(f) for f in filas]
+
+
+def _centro_carta(carta, ancho, alto):
+    """Las `alto` filas del medio de una carta de texto, de `ancho` columnas."""
+    if alto <= 0:
+        return []
+    if ancho >= ARTE_ANCHO and alto >= ARTE_ALTO:
+        lineas = arte_carta(carta.numero, carta.palo)
+    else:
+        lineas = None
+        if carta.numero in DISPOSICION:
+            lineas = _pips_medianos(carta.numero, carta.palo, ancho, alto)
+        if lineas is None:
+            nombre = NOMBRE_CORTO.get(carta.numero, str(carta.numero))
+            palo = carta.palo.upper()
+            lineas = [PIP[carta.palo]] if alto < 2 else [PIP[carta.palo], nombre[:ancho]]
+            if alto >= 3:
+                lineas = [PIP[carta.palo], "", nombre if len(nombre) <= ancho else nombre[:ancho]]
+            if alto >= 5 and len(palo) + 3 <= ancho:
+                lineas.append("de " + palo if len(palo) + 3 <= ancho else palo)
+    lineas = [rellenar(l, ancho, "centro") for l in lineas[:alto]]
+    arriba = (alto - len(lineas)) // 2
+    return [" " * ancho] * arriba + lineas + [" " * ancho] * (alto - len(lineas) - arriba)
+
+
+def carta_texto(carta, cols, filas):
+    """Carta dibujada con caracteres en `filas` líneas de `cols` columnas visibles:
+    número y palo en las esquinas, dibujo o pips en el medio y marco dorado para las
+    bravas. Es el modo ascii y también lo que se ve sin terminal gráfica (sin TTY)."""
+    cols, filas = max(cols, 4), max(filas, 3)
+    interior = cols - 2
+    marco, v, h = BG_CARD + FG_MARCO, "│", "─"
+    esquinas = "┌┐└┘"
+    if (carta.numero, carta.palo) in BRAVAS:
+        marco, v, h = BG_ORO + FG_MARCO_BRAVA + BOLD, "║", "═"
+        esquinas = "╔╗╚╝"
+    tinta = BG_CARD + COLOR_PALO[carta.palo] + BOLD
+    num = str(carta.numero)
+    pip = PIP[carta.palo] if interior >= len(num) + 6 else carta.palo[0]
+    margen = 1 if interior >= len(num) + len(pip) + 3 else 0
+    hueco = max(0, interior - len(num) - len(pip) - 2 * margen)
+    sup = (" " * margen + num + " " * hueco + pip)[:interior].ljust(interior)
+    inf = (pip + " " * hueco + num + " " * margen).rjust(interior)[-interior:]
+    medio = [sup] + _centro_carta(carta, interior, filas - 4) + [inf] if filas >= 4 else [sup]
+    lineas = [f"{marco}{esquinas[0]}{h * interior}{esquinas[1]}{RESET}"]
+    for texto in medio:
+        lineas.append(f"{marco}{v}{RESET}{tinta}{rellenar(texto, interior)}{RESET}{marco}{v}{RESET}")
+    lineas.append(f"{marco}{esquinas[2]}{h * interior}{esquinas[3]}{RESET}")
+    return lineas
+
+
+# ==========================================
 # LÓGICA DEL JUEGO
 # ==========================================
 def crear_mazo(rng=random):
@@ -192,6 +424,7 @@ NOMBRES_APUESTA = {1: "1 pt (Simple)", 2: "2 pts (TRUCO)", 3: "3 pts (RETRUCO)",
 FG_ORO = "\033[38;5;220m"
 BG_ORO_BARRA = "\033[48;5;178m"
 FG_TINTA = "\033[38;5;16m"
+MODOS_CARTAS = ["kitty", "sixel", "bloques", "ascii"]
 LABEL_MESA = 5               # columnas para la etiqueta de fila ("MESA" / "CPU" / "VOS")
 ASPECTO_DEFECTO = 17 / 8     # proporción alto/ancho de celda cuando no hay motor gráfico
 ASPECTO_CARTA_DEFECTO = cartas_imagen.ASPECTO_CARTA if cartas_imagen is not None else 1.58
@@ -381,7 +614,9 @@ def armar_tablero(st, pie="", ancho=ANCHO_MAX, alto=45, motor=None):
     """Tablero unificado con mesa 2x3 (CPU arriba, VOS abajo, 3 rondas en columnas).
 
     Devuelve (líneas, imágenes, medidas) o None si la terminal es demasiado chica.
-    imágenes: [(fila, columna, secuencia)] a escribir después del texto (kitty/sixel)."""
+    imágenes: [(fila, columna, secuencia)] a escribir después del texto (kitty/sixel).
+    Las cartas van como imagen (kitty, sixel), con cuartos de bloque (bloques) o dibujadas
+    con caracteres (ascii, o sin motor); la mesa y el resto del tablero son iguales."""
     if ancho < ANCHO_MIN:
         return None
     ancho = min(ancho, ANCHO_MAX)
@@ -399,11 +634,15 @@ def armar_tablero(st, pie="", ancho=ANCHO_MAX, alto=45, motor=None):
     imagenes = []
 
     def carta_en(fila, col, carta, cols, rows):
-        """Reserva la caja de texto y, si el motor gráfico tiene lista la carta, la coloca."""
-        if motor is not None:
-            seq = motor.imagen(carta, cols, rows)
-            if seq:
-                imagenes.append((fila, col, seq))
+        """Líneas de la caja de la carta. En kitty/sixel reserva el lugar y, si la imagen
+        está lista, la coloca; en bloques y ascii la carta es el texto mismo."""
+        if motor is None or motor.modo == "ascii":
+            return carta_texto(carta, cols, rows)
+        if motor.modo == "bloques":
+            return motor.lineas_bloques(carta, cols, rows, COLOR_PALO[carta.palo])
+        seq = motor.imagen(carta, cols, rows)
+        if seq:
+            imagenes.append((fila, col, seq))
         return [" " * cols] * rows
 
     # --- Mesa 2x3: 2 filas (CPU arriba, VOS abajo) x 3 columnas (1ª, 2ª, 3ª ronda) ---
@@ -1492,7 +1731,7 @@ class Interfaz:
             if not self.voces.disponible:
                 estado = "sin reproductor"
             extra = f"  [V] sonido {estado}"
-        modo = self.motor.modo if self.motor else "headless"
+        modo = self.motor.modo if self.motor else "ascii"
         cols, filas = self.t.tamano()
         if len(pie) + len(extra) > min(cols, ANCHO_MAX) - 2:
             # con muchos cantos disponibles no entra todo: la tecla de sonido corta
@@ -2291,7 +2530,8 @@ def _configurar_utf8():
 
 
 def crear_motor(terminal, pedido="auto"):
-    """Motor de cartas ilustradas según la terminal (kitty o sixel), o None sin TTY."""
+    """Motor de cartas según la terminal (kitty, sixel, bloques o ascii), o None sin TTY
+    (entonces las cartas se dibujan con caracteres)."""
     if cartas_imagen is None or not terminal.interactiva or not os.path.exists(cartas_imagen.DATOS):
         return None
     if pedido == "auto":
@@ -2343,8 +2583,9 @@ def main(argv=None):
     reproductores_cli = sorted(REPRODUCTORES) + (["winsound"] if os.name == "nt" else [])
     ap.add_argument("--reproductor", choices=reproductores_cli,
                     help="forzar un reproductor de audio")
-    ap.add_argument("--cartas", choices=["auto", "kitty", "sixel"], default="auto",
-                    help="protocolo gráfico del mazo ilustrado (auto: detecta kitty o sixel)")
+    ap.add_argument("--cartas", choices=["auto"] + MODOS_CARTAS, default="auto",
+                    help="cómo dibujar las cartas (auto: kitty > sixel > bloques; bloques "
+                         "dentro de tmux/screen/SSH o si la terminal no responde)")
     ap.add_argument("--salida-tty", action="store_true",
                     help="dibujar el juego en /dev/tty aunque stdout parezca una terminal")
     ap.add_argument("--semilla", type=int, help="semilla del mazo (partidas reproducibles)")

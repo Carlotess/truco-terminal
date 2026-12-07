@@ -5,6 +5,7 @@ import re
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -88,38 +89,78 @@ class TestDatos(unittest.TestCase):
             for x in range(pw):
                 self.assertEqual(pix[y][x], chico[y * pw + x], (x, y))
 
-    def test_solo_skin_ilustrado_sin_bloques_ni_ascii(self):
-        self.assertEqual(ci.MODOS, ["kitty", "sixel"])
-        self.assertFalse(hasattr(ci, "bloques"))
-        self.assertFalse(hasattr(ci.Motor, "rotar"))
-        self.assertFalse(hasattr(ci.Motor, "lineas_bloques"))
-        self.assertFalse(hasattr(truco, "render_carta"))
-        for invalido in ("bloques", "ascii", "texto"):
+    def test_modos_con_respaldo_de_texto(self):
+        self.assertEqual(ci.MODOS, ["kitty", "sixel", "bloques", "ascii"])
+        self.assertEqual(truco.MODOS_CARTAS, ci.MODOS)
+        self.assertFalse(hasattr(ci.Motor, "rotar"))         # sin tecla C
+        for modo in ci.MODOS:
+            self.assertEqual(motor(modo).grafico, modo in ("kitty", "sixel"))
+        for invalido in ("texto", "auto", ""):
             with self.assertRaises(ValueError):
                 motor(invalido)
 
+    def test_bloques_de_la_carta(self):
+        m = motor("bloques")
+        lineas = m.lineas_bloques(Carta(7, "Oros"), 12, 9, truco.COLOR_PALO["Oros"])
+        self.assertEqual(len(lineas), 9)
+        self.assertTrue(all(ancho_visible(l) == 12 for l in lineas))
+        self.assertTrue(quitar_ansi(lineas[0]).startswith("7O"))       # índice legible
+        self.assertTrue(quitar_ansi(lineas[-1]).endswith("O7"))
+        self.assertIn("\033[38;2;", lineas[3])                          # truecolor
+        self.assertIs(m.lineas_bloques(Carta(7, "Oros"), 12, 9), lineas)   # cacheada
+        self.assertIsNone(m.imagen(Carta(7, "Oros"), 12, 9))
+        self.assertIsNone(m.palitos((1,) * 5, 7, 3))
+
 
 class TestSeleccionDeModo(unittest.TestCase):
-    def test_prioridad_y_defecto_sixel(self):
+    def test_prioridad_kitty_sixel_bloques(self):
         env = {"TERM": "xterm-256color"}
         self.assertEqual(ci.elegir_modo(True, True, env)[0], "kitty")
         self.assertEqual(ci.elegir_modo(False, True, env)[0], "sixel")
-        self.assertEqual(ci.elegir_modo(False, False, env)[0], "sixel")
-        self.assertEqual(ci.elegir_modo(False, False, {"TERM": "linux"})[0], "sixel")
+        self.assertEqual(ci.elegir_modo(False, False, env)[0], "bloques")
+        self.assertEqual(ci.elegir_modo(False, False, {"TERM": "linux"})[0], "ascii")
+        self.assertEqual(ci.elegir_modo(False, False, {"TERM": "dumb"})[0], "ascii")
 
-    def test_tmux_y_ssh_usan_sixel_sin_sonda(self):
+    def test_tmux_screen_y_ssh_usan_bloques_sin_sonda(self):
         for env in ({"TMUX": "/tmp/tmux-1000/default,1,0", "TERM": "tmux-256color"},
+                    {"STY": "1234.pts-0.host", "TERM": "xterm-256color"},
                     {"TERM": "screen-256color"},
-                    {"SSH_CONNECTION": "1.2.3.4 5 6.7.8.9 22", "TERM": "foot"}):
-            self.assertEqual(ci.elegir_modo(True, True, env)[0], "sixel", env)
-        salida = io.StringIO()
-        modo, _ = ci.detectar(0, salida, {"TMUX": "x"})
-        self.assertEqual((modo, salida.getvalue()), ("sixel", ""))
+                    {"SSH_CONNECTION": "1.2.3.4 5 6.7.8.9 22", "TERM": "foot"},
+                    {"SSH_TTY": "/dev/pts/3", "TERM": "xterm-ghostty"}):
+            self.assertEqual(ci.elegir_modo(True, True, env)[0], "bloques", env)
+            salida = io.StringIO()
+            modo, motivo = ci.detectar(0, salida, env)
+            self.assertEqual((modo, salida.getvalue()), ("bloques", ""), env)  # ni una sonda
+            self.assertIn("sin imágenes", motivo)
+
+    def test_terminal_que_no_responde_usa_bloques(self):
+        r, w = os.pipe()                 # nadie contesta: se vence la espera
+        try:
+            salida = io.StringIO()
+            t0 = time.monotonic()
+            modo, motivo = ci.detectar(r, salida, {"TERM": "xterm-256color"})
+        finally:
+            os.close(r)
+            os.close(w)
+        self.assertEqual(modo, "bloques")
+        self.assertIn("no respondió", motivo)
+        self.assertIn("a=q", salida.getvalue())
+        self.assertLess(time.monotonic() - t0, 2)
+
+    def test_crear_motor_auto_y_forzado(self):
+        t = TerminalFalsa()
+        t.entrada.fileno = lambda: 0
+        with mock.patch.object(ci, "detectar", return_value=("bloques", "dentro de tmux/screen")):
+            m = truco.crear_motor(t, "auto")
+        self.assertEqual((m.modo, m.motivo), ("bloques", "dentro de tmux/screen"))
+        self.assertEqual(t.al_salir, "")
+        for modo in ci.MODOS:
+            self.assertEqual(truco.crear_motor(TerminalFalsa(), modo).modo, modo)
 
     def test_detectar_con_respuestas_simuladas(self):
         casos = [(b"\033_Gi=31;OK\033\\\033[?62;22c", "kitty"),     # ghostty
                  (b"\033[?62;4;22;28;52c", "sixel"),                # foot / Windows Terminal
-                 (b"\033[?62;22c", "sixel")]                        # sin DA1 4: Sixel por defecto
+                 (b"\033[?62;22c", "bloques")]                      # sin imágenes: bloques
         for resp, esperado in casos:
             r, w = os.pipe()
             os.write(w, resp)
@@ -257,6 +298,119 @@ class TestMesa2x3(unittest.TestCase):
         self.assertEqual(st.mesa_jug, [None, None, None])
 
 
+def estado_mesa_llena():
+    """Fin de la tercera ronda: las 6 cartas en la mesa 2x3 y puntos en el anotador."""
+    st = Estado()
+    st.mano_cpu, st.mano_jug = [], []
+    st.mesa_cpu = [Carta(12, "Copas"), Carta(7, "Espadas"), Carta(2, "Bastos")]
+    st.mesa_jug = [Carta(3, "Espadas"), Carta(4, "Oros"), Carta(1, "Espadas")]
+    st.rondas, st.num_ronda, st.ganador_ronda = ["J", "C", "J"], 3, "J"
+    st.pts_jug, st.pts_cpu, st.prev_jug, st.prev_cpu = 7, 12, 5, 12
+    return st
+
+
+class TestMesa2x3Respaldo(unittest.TestCase):
+    """La misma mesa 2x3 con las cartas en texto: bloques, ascii y sin motor (sin TTY)."""
+    MOTORES = (("bloques", lambda: motor("bloques")), ("ascii", lambda: motor("ascii")),
+               ("sin motor", lambda: None))
+
+    def esquinas(self, lineas, regex):
+        """{fila: [columnas]} donde empieza una carta (según su primera línea)."""
+        out = {}
+        for f, l in enumerate(lineas):
+            cols = [m.start() for m in re.finditer(regex, quitar_ansi(l))]
+            if cols:
+                out[f] = cols
+        return out
+
+    def test_rectangular_sin_imagenes_en_varios_tamanos(self):
+        st = estado_mitad_de_mano()
+        for nombre, crear in self.MOTORES:
+            for cols, filas in ((66, 35), (84, 30), (96, 40), (120, 45), (100, 35)):
+                r = truco.armar_tablero(st, "pie", cols, filas, crear())
+                self.assertIsNotNone(r, (nombre, cols, filas))
+                lineas, imgs, (W, R) = r
+                self.assertEqual(imgs, [], nombre)
+                self.assertLessEqual(len(lineas), filas)
+                for l in lineas:
+                    self.assertEqual(ancho_visible(l), min(cols, truco.ANCHO_MAX), (nombre, cols, filas))
+                texto = "\n".join(quitar_ansi(l) for l in lineas)
+                self.assertNotIn("\033P", "".join(lineas))
+                self.assertNotIn("\033_G", "".join(lineas))
+                for etiqueta in ("1ª", "CPU 2ª", "VOS 3ª", "▼ GANA VOS", "TUS CARTAS"):
+                    self.assertIn(etiqueta, texto, (nombre, cols, filas))
+
+    def test_ascii_seis_cartas_en_dos_filas_y_tres_columnas(self):
+        for crear in (lambda: motor("ascii"), lambda: None):
+            lineas, _, (W, R) = truco.armar_tablero(estado_mesa_llena(), "", 100, 40, crear())
+            col = truco._col_panel(96)
+            cajas = {f: [c for c in cs if c < col]
+                     for f, cs in self.esquinas(lineas, "[┌╔]").items()}
+            cajas = {f: cs for f, cs in cajas.items() if cs}
+            self.assertEqual(len(cajas), 2, cajas)                  # fila CPU y fila VOS
+            f_cpu, f_vos = sorted(cajas)
+            self.assertEqual(len(cajas[f_cpu]), 3)
+            self.assertEqual(cajas[f_cpu], cajas[f_vos])             # columnas alineadas
+            self.assertGreaterEqual(f_vos - f_cpu, R + 1)            # franja de ganadores
+            self.assertTrue(all(c + W < col for c in cajas[f_cpu]))  # no pisa el anotador
+            texto = "\n".join(quitar_ansi(l) for l in lineas)
+            self.assertIn("▲ GANA CPU", texto)
+            self.assertIn("╔", texto)                                # bravas: 7E y 1E
+
+    def test_bloques_seis_cartas_en_dos_filas_y_tres_columnas(self):
+        lineas, _, (W, R) = truco.armar_tablero(estado_mesa_llena(), "", 100, 40, motor("bloques"))
+        indices = self.esquinas(lineas, r"(12C|7E|2B|3E|4O|1E)")
+        self.assertEqual(len(indices), 2, indices)
+        f_cpu, f_vos = sorted(indices)
+        self.assertEqual(len(indices[f_cpu]), 3)
+        self.assertEqual(indices[f_cpu], indices[f_vos])
+        self.assertIn("12C", quitar_ansi(lineas[f_cpu]))
+        self.assertIn("1E", quitar_ansi(lineas[f_vos]))
+        for f in range(f_cpu, f_cpu + R):
+            self.assertIn("\033[38;2;", lineas[f])
+
+    def test_anotador_con_lineas_unicode(self):
+        for nombre, crear in self.MOTORES:
+            lineas, imgs, _ = truco.armar_tablero(estado_mesa_llena(), "", 100, 40, crear())
+            self.assertEqual(imgs, [], nombre)
+            col = truco._col_panel(96)
+            panel = "\n".join(quitar_ansi(l)[col:] for l in lineas)
+            self.assertIn("MALAS", panel, nombre)
+            self.assertIn("╱", panel, nombre)       # cuadrado de 5 cerrado con la diagonal
+            self.assertIn("│", panel, nombre)
+        # angosto: la tira bajo el título, también con líneas
+        lineas, _, _ = truco.armar_tablero(estado_mesa_llena(), "", 66, 45, motor("bloques"))
+        self.assertIn("MALAS", quitar_ansi(lineas[1]))
+
+    def test_cartas_de_texto_rectangulares_en_todos_los_tamanos(self):
+        import unicodedata
+        for cols, filas in ((6, 4), (8, 6), (9, 7), (13, 10), (17, 11), (18, 13)):
+            for palo in truco.PALOS:
+                for n in truco.NUMEROS:
+                    c = Carta(n, palo)
+                    lineas = truco.carta_texto(c, cols, filas)
+                    self.assertEqual(len(lineas), filas, (c, cols))
+                    for l in lineas:
+                        self.assertEqual(ancho_visible(l), cols, (c, cols, quitar_ansi(l)))
+                        for ch in quitar_ansi(l):
+                            self.assertNotIn(unicodedata.east_asian_width(ch), ("W", "F"))
+                    self.assertIn(str(n), quitar_ansi(lineas[1]), (c, cols))
+        # grande: el dibujo completo del diseño anterior; las bravas con marco dorado
+        grande = "\n".join(quitar_ansi(l) for l in truco.carta_texto(Carta(11, "Bastos"), 17, 11))
+        self.assertIn("CABALLO", grande)
+        self.assertTrue(truco.carta_texto(Carta(1, "Espadas"), 13, 10)[0].startswith(truco.BG_ORO))
+
+    def test_interfaz_en_bloques_no_manda_imagenes(self):
+        for modo in ("bloques", "ascii"):
+            t = TerminalFalsa()
+            ui = truco.Interfaz(t, estado_mitad_de_mano(), None, motor(modo))
+            ui.dibujar("pie")
+            f = t.escrito()
+            self.assertNotIn("\033P", f, modo)
+            self.assertNotIn("\033_G", f, modo)
+            self.assertIn("TUS CARTAS", quitar_ansi(f))
+
+
 class TerminalFalsa(truco.Terminal):
     """Terminal interactiva simulada: guarda lo escrito y el tamaño se puede cambiar."""
 
@@ -301,17 +455,15 @@ class TestLimpiezaYTeclaC(unittest.TestCase):
         self.assertNotIn("[C]", salida)
         self.assertIn("Tecla inválida (C)", salida)
 
-    def test_cli_rechaza_bloques_ascii_y_help_limpio(self):
-        from unittest import mock
+    def test_cli_acepta_los_modos_de_respaldo_y_help_limpio(self):
         buf = io.StringIO()
         with mock.patch("sys.stdout", buf), self.assertRaises(SystemExit) as cm:
             truco.main(["--help"])
         self.assertEqual(cm.exception.code, 0)
-        ayuda = buf.getvalue().lower()
-        self.assertNotIn("bloques", ayuda)
-        self.assertNotIn("ascii", ayuda)
+        ayuda = " ".join(buf.getvalue().lower().split())
+        self.assertIn("auto,kitty,sixel,bloques,ascii", ayuda)
         self.assertNotIn("[c]", ayuda)
-        for invalido in ("bloques", "ascii"):
+        for invalido in ("texto", "imagen"):
             with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
                 truco.main(["--cartas", invalido])
 
