@@ -106,6 +106,19 @@ class TestLeerEncabezado(unittest.TestCase):
         with self.assertRaises(asyncio.TimeoutError):
             leer_proxy(v1("203.0.113.7")[:20], eof=False)
 
+    def test_v2_invalido_rechaza_sin_esperar_payload(self):
+        # solo los 16 bytes de cabecera (eof=False, sin payload): debe fallar al instante
+        casos = [
+            srv.FIRMA_PROXY_V2 + bytes([0x20, 0x11]) + struct.pack("!H", 200),  # LOCAL
+            srv.FIRMA_PROXY_V2 + bytes([0x21, 0x12]) + struct.pack("!H", 200),  # UDP4
+            srv.FIRMA_PROXY_V2 + bytes([0x21, 0x31]) + struct.pack("!H", 200),  # UNIX
+            srv.FIRMA_PROXY_V2 + bytes([0x21, 0x11]) + struct.pack("!H", 4),    # IPv4 corto
+            srv.FIRMA_PROXY_V2 + bytes([0x21, 0x21]) + struct.pack("!H", 12),   # IPv6 corto
+        ]
+        for cabecera in casos:
+            with self.assertRaises(srv.ErrorProxy, msg=cabecera[12:]):
+                leer_proxy(cabecera, eof=False)
+
     def test_redes(self):
         self.assertEqual(srv.redes_proxy(" 172.30.98.10 , fd00::/8"),
                          [ipaddress.ip_network("172.30.98.10/32"), ipaddress.ip_network("fd00::/8")])
@@ -231,6 +244,34 @@ class TestServidorDetrasDelTunel(unittest.TestCase):
         x.sendall(hola_crear())
         self.assertTrue(self.cerrada(x))
 
+    def _esperar_en_proxy(self, esperado, limite=2.0):
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < limite:
+            if self.s.llamar(lambda: self.s.servidor._en_proxy) == esperado:
+                return True
+            time.sleep(0.02)
+        return False
+
+    def test_max_conexiones_cuenta_esperando_proxy(self):
+        self.s.llamar(lambda: setattr(self.s.servidor, "max_conexiones", 2))
+        muda1 = self.conectar()
+        muda2 = self.conectar()
+        self.assertTrue(self._esperar_en_proxy(2))
+        # con las 2 plazas ocupadas esperando PROXY, la tercera se corta de inmediato
+        extra = self.conectar()
+        extra.sendall(v1("203.0.113.9") + hola_crear())
+        self.assertTrue(self.cerrada(extra, espera=1.0))
+        self.assertEqual(self.s.llamar(lambda: len(self.s.servidor.salas)), 0)
+        # si una se corta y la otra vence por plazo, _en_proxy vuelve a 0
+        muda1.close()
+        self.assertTrue(self._esperar_en_proxy(1))
+        self.assertTrue(self.cerrada(muda2, espera=2.0))
+        self.assertTrue(self._esperar_en_proxy(0))
+        # liberadas las plazas, vuelve a aceptar conexiones normalmente
+        ok = self.conectar()
+        ok.sendall(v1("203.0.113.9") + hola_crear())
+        self.assertEqual(self.leer(ok)["t"], "bienvenida")
+
 
 class TestOpcion(unittest.TestCase):
     def test_proxy_de_invalido_y_por_entorno(self):
@@ -251,6 +292,22 @@ class TestOpcion(unittest.TestCase):
                 mock.patch.object(srv, "_servir", falso), mock.patch("logging.basicConfig"):
             self.assertEqual(srv.main([]), 0)
         self.assertEqual(capturado["proxy"], [ipaddress.ip_network("172.30.98.0/24")])
+
+    def test_cancelacion_en_proxy_cierra_y_libera_contador(self):
+        async def correr():
+            s = srv.Servidor(proxy_de="172.30.98.10", espera_proxy=5.0)
+            r = asyncio.StreamReader()
+            w = mock.Mock()
+            w.get_extra_info.return_value = ("172.30.98.10", 40000)
+            tarea = asyncio.create_task(s._atender(r, w))
+            await asyncio.sleep(0)
+            self.assertEqual(s._en_proxy, 1)
+            tarea.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await tarea
+            self.assertEqual(s._en_proxy, 0)
+            w.close.assert_called_once()
+        asyncio.run(correr())
 
 
 if __name__ == "__main__":

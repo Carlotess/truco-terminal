@@ -18,7 +18,7 @@ jugador ──internet──▶ playit.gg ──túnel──▶ contenedor playi
   lo exige a todo lo que viene de playit, y los límites por IP cuentan por jugador.
 
 En los comandos, `IP_DEL_LAB` es la IP del laboratorio en la LAN (por ejemplo
-`192.168.100.223`).
+`192.168.1.50`).
 
 ## 0. Antes de empezar
 
@@ -48,6 +48,7 @@ carpeta privada:
 ```sh
 sudo install -d -m 700 /opt/services/truco/reclamo
 sudo docker run --rm -it --network bridge \
+  --cap-drop ALL --security-opt no-new-privileges:true \
   -v /opt/services/truco/reclamo:/reclamo \
   --entrypoint playit \
   ghcr.io/playit-cloud/playit-agent:0.16@sha256:84856ec88558fe68bbebe3df7bb089c7265e069c80712d53a186c87bb5277676 \
@@ -70,8 +71,17 @@ Guardá una copia de la clave en tu gestor de contraseñas (`sudo cat /opt/servi
 No la pegues en ningún otro lado: no va en el repo, ni en el compose, ni en variables de
 entorno.
 
-Otra forma: en el panel de playit, *Agents → Add agent → Docker* te muestra la clave.
-Guardala así: `sudo install -m 600 /dev/null /opt/services/truco/playit.secret && sudo nano /opt/services/truco/playit.secret`.
+Otra forma: en el panel de playit, *Agents → Add agent → Docker* te muestra la clave
+hexadecimal. En `--secret_path`, `playit-agent:0.16` acepta tanto el formato TOML
+(`secret_key = "TU_CLAVE_HEX"`) como la clave hexadecimal sola en una línea (sin
+`SECRET_KEY=` delante). Guardala así:
+
+```sh
+sudo install -m 600 -o root -g root /dev/null /opt/services/truco/playit.secret
+sudo nano /opt/services/truco/playit.secret
+```
+
+y pegá `secret_key = "TU_CLAVE_HEX"` (o solo `TU_CLAVE_HEX`, sin `SECRET_KEY=`).
 
 > En `docker compose logs playit` puede aparecer `Visit link to setup …` si la clave falta o
 > no vale. Ese enlace sirve para reclamar, pero el agente del compose no puede guardar la
@@ -106,21 +116,31 @@ hacia `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` y `100.6
 se descarta.
 
 Eso cubre lo que pasa *a través* del equipo (otros contenedores, la LAN). Para el equipo
-mismo (SSH, Cockpit, Coolify), una regla de ufw. Usá `insert 1` para que quede antes de
+mismo (SSH, Cockpit, Coolify), dos reglas de ufw. Usá `insert 1` para que queden antes de
 cualquier `allow 22` o `allow 9090`:
 
 ```sh
 sudo ufw insert 1 deny in from 172.30.99.0/24
+sudo ufw insert 1 deny in from 172.30.98.0/24
 sudo ufw status numbered | head
 ```
+
+Aunque `truco-interna` (`172.30.98.0/24`) tiene `internal: true`, Docker le asigna
+`172.30.98.1` al puente del equipo y el tráfico hacia esa IP entra por `INPUT` (no pasa por
+`DOCKER-USER`). Esa regla cierra SSH, Cockpit y cualquier puerto del equipo desde
+`truco-interna` sin afectar `playit` ↔ `truco` ni el DNS embebido `127.0.0.11`. No se agrega
+en `deploy/ufw-docker-user.rules` porque en `DOCKER-USER` con `br_netfilter` podría cortar
+el tráfico entre `playit` y `truco`.
 
 Deshacer:
 
 ```sh
 sudo cp -a /etc/ufw/after.rules.antes-truco /etc/ufw/after.rules
 sudo ufw delete deny in from 172.30.99.0/24
+sudo ufw delete deny in from 172.30.98.0/24
 sudo ufw reload
-sudo iptables -F DOCKER-USER     # la deja vacía, como la crea Docker
+# solo si DOCKER-USER estaba vacía antes de empezar:
+sudo iptables -F DOCKER-USER && sudo iptables -A DOCKER-USER -j RETURN
 ```
 
 ## 4. (Una vez) que el truco no se publique por el compose de LAN
@@ -147,8 +167,9 @@ sudo sh deploy/verificar.sh IP_DEL_LAB IP_DE_NEXTCLOUD
 
 Tiene que terminar en `TODO BIEN`:
 
-- `playit` **no** llega a `IP_DEL_LAB:22`, `:9090` ni `:8000`, ni al contenedor de Nextcloud;
-- **sí** llega a `truco:4747` y a internet.
+- `playit` **no** llega a `IP_DEL_LAB:22`, `:9090`, `:8000`, `:80` ni `:443`, ni a las puertas
+  de enlace `172.30.99.1` y `172.30.98.1`, ni al contenedor de Nextcloud;
+- **sí** llega a `truco:4747` y a internet, y `truco` no publica ningún puerto en el equipo.
 
 Esa prueba deja en el registro del truco una línea `sin encabezado PROXY válido`: es la
 prueba, y está bien que la corte.

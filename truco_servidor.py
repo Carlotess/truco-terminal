@@ -91,20 +91,22 @@ async def leer_proxy(reader):
         familia, largo = inicio[13], int.from_bytes(inicio[14:16], "big")
         if version != 2:
             raise ErrorProxy("v2_version")
-        if largo > MAX_PROXY_V2:
+        if comando != 1:
+            raise ErrorProxy("v2_comando")          # LOCAL (0) u otro: no trae el cliente
+        if familia == 0x11:                         # TCP sobre IPv4
+            minimo = 12
+        elif familia == 0x21:                       # TCP sobre IPv6
+            minimo = 36
+        else:
+            raise ErrorProxy("v2_familia")
+        if largo < minimo or largo > MAX_PROXY_V2:
             raise ErrorProxy("v2_largo")
         try:
             resto = await reader.readexactly(largo)
         except asyncio.IncompleteReadError:
             raise ErrorProxy("truncado") from None
-        if comando != 1:
-            raise ErrorProxy("v2_comando")          # LOCAL (0) u otro: no trae el cliente
-        if familia == 0x11 and largo >= 12:         # TCP sobre IPv4
-            ip = ipaddress.IPv4Address(resto[0:4])
-        elif familia == 0x21 and largo >= 36:       # TCP sobre IPv6
-            ip = ipaddress.IPv6Address(resto[0:16])
-        else:
-            raise ErrorProxy("v2_familia")
+        ip = ipaddress.IPv4Address(resto[0:4]) if familia == 0x11 \
+            else ipaddress.IPv6Address(resto[0:16])
         return str(_ip_normal(ip))
     if not inicio.startswith(b"PROXY "):
         raise ErrorProxy("sin_encabezado")
@@ -461,6 +463,7 @@ class Servidor:
         self._nuevas = collections.defaultdict(collections.deque)
         self.salas = {}
         self.conexiones = set()
+        self._en_proxy = 0
         self.por_ip = collections.Counter()
         self._fallos = collections.defaultdict(collections.deque)
         self.loop = None
@@ -623,33 +626,41 @@ class Servidor:
     async def _atender(self, reader, writer):
         con = Conexion(reader, writer)
         self.conexiones_vistas += 1
-        if self.requiere_proxy(con.ip):
-            if len(self.conexiones) >= self.max_conexiones:
+        try:
+            if self.requiere_proxy(con.ip):
+                if len(self.conexiones) + self._en_proxy >= self.max_conexiones:
+                    con.cerrar()
+                    return
+                self._en_proxy += 1
+                try:
+                    real = await asyncio.wait_for(leer_proxy(reader), self.espera_proxy)
+                except asyncio.TimeoutError:
+                    motivo = "tiempo"
+                except ErrorProxy as e:
+                    motivo = str(e)
+                except (ConnectionError, OSError):
+                    motivo = "cortada"
+                else:
+                    motivo = None
+                finally:
+                    self._en_proxy -= 1
+                if motivo is not None:
+                    log.warning("%s: conexión del túnel sin encabezado PROXY válido (%s): se corta",
+                                con.ip, motivo)
+                    con.cerrar()
+                    return
+                con.ip = real
+            if self._demasiadas_nuevas(con.ip):
+                con.cerrar()        # sin contestar: ni siquiera vale la pena
+                return
+            if len(self.conexiones) + self._en_proxy >= self.max_conexiones \
+                    or self.por_ip[con.ip] >= self.max_por_ip:
+                con.error("lleno")
                 con.cerrar()
                 return
-            try:
-                real = await asyncio.wait_for(leer_proxy(reader), self.espera_proxy)
-            except asyncio.TimeoutError:
-                motivo = "tiempo"
-            except ErrorProxy as e:
-                motivo = str(e)
-            except (ConnectionError, OSError):
-                motivo = "cortada"
-            else:
-                motivo = None
-            if motivo is not None:
-                log.warning("%s: conexión del túnel sin encabezado PROXY válido (%s): se corta",
-                            con.ip, motivo)
-                con.cerrar()
-                return
-            con.ip = real
-        if self._demasiadas_nuevas(con.ip):
-            con.cerrar()        # sin contestar: ni siquiera vale la pena
-            return
-        if len(self.conexiones) >= self.max_conexiones or self.por_ip[con.ip] >= self.max_por_ip:
-            con.error("lleno")
+        except BaseException:
             con.cerrar()
-            return
+            raise
         self.conexiones.add(con)
         self.por_ip[con.ip] += 1
         try:

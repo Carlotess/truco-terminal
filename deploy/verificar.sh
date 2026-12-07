@@ -11,6 +11,7 @@
 # Solo lee: no cambia nada. Sale con 1 si algo no da lo esperado.
 set -u
 C=truco-playit
+S=truco-servidor
 [ $# -ge 1 ] || { echo "uso: sh deploy/verificar.sh IP_DEL_LAB [IP_CONTENEDOR ...]"; exit 2; }
 LAB=$1
 shift
@@ -29,10 +30,18 @@ no_debe() {
     fi
 }
 
-docker inspect "$C" >/dev/null 2>&1 || { echo "No está el contenedor $C (¿up -d?)"; exit 2; }
+for cont in "$C" "$S"; do
+    estado=$(docker inspect -f '{{.State.Status}}' "$cont" 2>/dev/null || echo "ausente")
+    if [ "$estado" != "running" ]; then
+        echo "MAL   el contenedor $cont no está corriendo (estado: $estado)"
+        exit 1
+    fi
+done
 
 for p in 22 9090 8000 80 443; do no_debe "$LAB" "$p"; done
-no_debe 172.30.99.1 22              # el equipo visto desde la red de playit
+for gw in 172.30.99.1 172.30.98.1; do
+    for p in 22 9090 8000 80 443; do no_debe "$gw" "$p"; done
+done
 for ip in "$@"; do
     for p in 80 443 8080; do no_debe "$ip" "$p"; done
 done
@@ -46,11 +55,19 @@ fi
 if docker exec "$C" nc -z -w 5 api.playit.gg 443 >/dev/null 2>&1; then
     echo "bien  playit sale a internet (api.playit.gg:443)"
 else
-    echo "ojo   playit no sale a internet: revisá DNS (1.1.1.1) y las reglas"
+    echo "MAL   playit no sale a internet (api.playit.gg:443): revisá DNS (1.1.1.1) y las reglas"
+    mal=1
 fi
 
 echo "--- puertos publicados por truco en el equipo (tiene que estar vacío):"
-docker port truco-servidor
+puertos=$(docker port "$S" 2>&1)
+if [ -n "$puertos" ]; then
+    echo "$puertos"
+    echo "MAL   truco publica puertos en el equipo"
+    mal=1
+else
+    echo "bien  truco no publica puertos en el equipo"
+fi
 echo "--- DOCKER-USER:"
 iptables -S DOCKER-USER 2>/dev/null || echo "(correlo con sudo para ver las reglas)"
 [ "$mal" -eq 0 ] && echo "TODO BIEN" || echo "HAY PROBLEMAS: no publiques el túnel"

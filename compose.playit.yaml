@@ -68,13 +68,15 @@ services:
     restart: unless-stopped
     read_only: true
     tmpfs:
-      - /tmp:size=8m,mode=1777
-      - /root/.config:size=1m,mode=0700
+      - /tmp:size=8m,mode=1777,noexec,nosuid,nodev
+      - /root/.config:size=1m,mode=0700,noexec,nosuid,nodev
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 96m
     cpus: 0.5
     pids_limit: 64
+    ulimits:
+      nofile: {soft: 1024, hard: 1024}
     logging:
       driver: json-file
       options: {max-size: "5m", max-file: "3"}
