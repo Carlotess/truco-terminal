@@ -5,6 +5,7 @@ import re
 import shutil
 import sys
 import textwrap
+import threading
 import time
 import unicodedata
 
@@ -860,6 +861,28 @@ def abrir_salida_tty(entrada=None, salida=None, forzar=False, ruta="/dev/tty"):
         return None
 
 
+_WIN_STD_OUTPUT_HANDLE = -11
+_WIN_ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+_WIN_KERNEL32 = None
+
+
+def _kernel32_terminal_windows():
+    global _WIN_KERNEL32
+    if _WIN_KERNEL32 is None:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetStdHandle.argtypes = [wintypes.DWORD]
+        k32.GetStdHandle.restype = wintypes.HANDLE
+        k32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.GetConsoleMode.restype = wintypes.BOOL
+        k32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k32.SetConsoleMode.restype = wintypes.BOOL
+        _WIN_KERNEL32 = k32
+    return _WIN_KERNEL32
+
+
 class Terminal:
     def __init__(self, entrada=None, salida=None):
         self.entrada = entrada or sys.stdin
@@ -872,13 +895,57 @@ class Terminal:
         self._activa = False
         self._aviso_r = self._aviso_w = None   # self-pipe para SIGWINCH
         self._sigwinch_prev = None
+        self._despertar_ev = threading.Event()
+        self._vt_ok = False
+        self._win_out_handle = None
+        self._win_out_mode_prev = None
+        self._ultimo_tamano = None
         self.al_salir = ""                     # se escribe antes de dejar la pantalla alternativa
+
+    def _habilitar_vt_windows(self):
+        """Habilita secuencias VT en STD_OUTPUT_HANDLE y guarda el modo previo."""
+        import ctypes
+        from ctypes import wintypes
+
+        try:
+            k32 = _kernel32_terminal_windows()
+            handle = k32.GetStdHandle(wintypes.DWORD(_WIN_STD_OUTPUT_HANDLE))
+            invalid = ctypes.c_void_p(-1).value
+            if not handle or handle == invalid:
+                return False
+            modo = wintypes.DWORD(0)
+            if not k32.GetConsoleMode(handle, ctypes.byref(modo)):
+                return False
+            self._win_out_handle = handle
+            self._win_out_mode_prev = modo.value
+            if modo.value & _WIN_ENABLE_VIRTUAL_TERMINAL_PROCESSING:
+                return True
+            if k32.SetConsoleMode(handle, modo.value | _WIN_ENABLE_VIRTUAL_TERMINAL_PROCESSING):
+                return True
+            self._win_out_handle = None
+            self._win_out_mode_prev = None
+            return False
+        except Exception:
+            self._win_out_handle = None
+            self._win_out_mode_prev = None
+            return False
+
+    def _restaurar_vt_windows(self):
+        if self._win_out_handle is not None and self._win_out_mode_prev is not None:
+            try:
+                _kernel32_terminal_windows().SetConsoleMode(self._win_out_handle, self._win_out_mode_prev)
+            except Exception:
+                pass
+        self._win_out_handle = None
+        self._win_out_mode_prev = None
+        self._vt_ok = False
 
     # --- ciclo de vida ---
     def __enter__(self):
         if self.interactiva:
             if os.name == "nt":
-                os.system("")  # habilita secuencias VT en la consola de Windows
+                self._vt_ok = self._habilitar_vt_windows()
+                self._ultimo_tamano = self.tamano()
             else:
                 try:
                     import termios
@@ -921,11 +988,17 @@ class Terminal:
     def celda(self):
         """Píxeles por celda (ancho, alto) si la terminal los informa."""
         if self.interactiva and cartas_imagen is not None:
-            return cartas_imagen.tamano_celda(self.salida.fileno())
+            try:
+                return cartas_imagen.tamano_celda(self.salida.fileno())
+            except (AttributeError, OSError, ValueError):
+                return None
         return None
 
     def despertar(self):
         """Hace que leer_tecla() devuelva REDIBUJAR (desde otro hilo). Seguro sin TTY."""
+        if os.name == "nt":
+            self._despertar_ev.set()
+            return
         if self._aviso_w is not None:
             try:
                 os.write(self._aviso_w, b"d")
@@ -955,6 +1028,7 @@ class Terminal:
             self.salida.write(self.al_salir + RESET + "\033[2J\033[?25h\033[?1049l")
             self.salida.flush()
             self._activa = False
+        self._restaurar_vt_windows()
 
     # --- dibujo ---
     def tamano(self):
@@ -981,6 +1055,42 @@ class Terminal:
         self.salida.flush()
 
     # --- teclado ---
+    def _leer_tecla_windows(self):
+        import msvcrt
+        if self._ultimo_tamano is None:
+            self._ultimo_tamano = self.tamano()
+        while True:
+            if self._despertar_ev.is_set():
+                self._despertar_ev.clear()
+                return REDIBUJAR
+            actual = self.tamano()
+            if actual != self._ultimo_tamano:
+                self._ultimo_tamano = actual
+                return REDIBUJAR
+            if msvcrt.kbhit():
+                ch = msvcrt.getwch()
+                if ch in ("\x00", "\xe0"):   # tecla especial: descartar el segundo código
+                    if msvcrt.kbhit():
+                        msvcrt.getwch()
+                    return ""
+                if ch == "\x1b":             # Esc o secuencia VT: drenar brevemente y descartar
+                    ahora = time.monotonic()
+                    limite = ahora + 0.025
+                    tope = ahora + 0.10
+                    while time.monotonic() < min(limite, tope):
+                        if msvcrt.kbhit():
+                            msvcrt.getwch()
+                            limite = time.monotonic() + 0.01
+                        else:
+                            time.sleep(0.002)
+                    return ""
+                if ch == "\x03":
+                    raise KeyboardInterrupt
+                return "\n" if ch == "\r" else ch.upper()
+            if self._despertar_ev.wait(timeout=0.04):
+                self._despertar_ev.clear()
+                return REDIBUJAR
+
     def leer_tecla(self):
         """Una tecla en mayúscula. Sin TTY lee una línea completa con input()."""
         if not self.interactiva:
@@ -993,14 +1103,7 @@ class Terminal:
             linea = linea.strip().upper()
             return linea if linea else "\n"
         if os.name == "nt":
-            import msvcrt
-            ch = msvcrt.getwch()
-            if ch in ("\x00", "\xe0"):   # tecla especial: descartar el segundo código
-                msvcrt.getwch()
-                return ""
-            if ch == "\x03":
-                raise KeyboardInterrupt
-            return "\n" if ch == "\r" else ch.upper()
+            return self._leer_tecla_windows()
         fd = self.entrada.fileno()
         if self._aviso_r is not None:
             import select
@@ -1104,6 +1207,32 @@ def armar_tanda(rutas, ruta_salida, silencio_ini=0.15, pausa=0.15, cola=1.2):
     return util, util + silencio_ini + cola
 
 
+_WINSOUND_LOCK = threading.Lock()
+
+
+def _popen_audio_kwargs():
+    """Opciones de aislamiento de proceso para reproductores externos."""
+    import subprocess
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def _duracion_wav(ruta):
+    import wave
+    with wave.open(ruta, "rb") as w:
+        tasa = w.getframerate()
+        return (w.getnframes() / tasa) if tasa else 0.0
+
+
+def _detener_winsound():
+    try:
+        import winsound
+        winsound.PlaySound(None, 0)
+    except (ImportError, RuntimeError):
+        pass
+
+
 class Voces:
     """Cola de cantos que suena en un hilo aparte: decir() vuelve al instante.
 
@@ -1116,17 +1245,17 @@ class Voces:
     def __init__(self, carpeta=CARPETA_VOCES, activa=True, reproductor="auto",
                  cola=None, log=LOG_VOCES, registrar_todo=False):
         import queue
-        import threading
         self.carpeta = carpeta
         self.activa = activa
-        self.cola_silencio = _float_env("TRUCO_VOZ_COLA", 1.2) if cola is None else cola
+        self._windows = os.name == "nt" and reproductor in ("auto", "winsound")
+        cola_defecto = 0.05 if self._windows else 1.2
+        self.cola_silencio = _float_env("TRUCO_VOZ_COLA", cola_defecto) if cola is None else cola
         self.log = log
         self.registrar_todo = registrar_todo
         self._cola = queue.Queue()
         self._hilo = None
         self._proc = None
         self._ocupado = threading.Event()
-        self._windows = os.name == "nt"
         self.reproductor = None
         if not self._windows:
             if reproductor == "auto":
@@ -1197,6 +1326,8 @@ class Voces:
                 self._cola.get_nowait()
         except queue.Empty:
             pass
+        if self._windows:
+            _detener_winsound()
         proc = self._proc
         if proc is not None and proc.poll() is None:
             try:
@@ -1225,12 +1356,13 @@ class Voces:
             util, total = armar_tanda(rutas, tanda, cola=self.cola_silencio)
             if self._windows:
                 import winsound
-                winsound.PlaySound(tanda, winsound.SND_FILENAME)
+                with _WINSOUND_LOCK:
+                    winsound.PlaySound(tanda, winsound.SND_FILENAME | winsound.SND_NODEFAULT)
                 return 0, "", util, total
             self._proc = subprocess.Popen(
                 self.reproductor + [tanda], stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                start_new_session=True)       # fuera del grupo de la terminal: sin SIGINT/SIGWINCH
+                **_popen_audio_kwargs())       # fuera del grupo de la terminal: sin SIGINT/SIGWINCH
             _, err = self._proc.communicate()
             return self._proc.returncode, err.decode("utf-8", "replace").strip(), util, total
         finally:
@@ -1423,13 +1555,21 @@ class Efectos:
                 partes = [gesto]
             if v._windows:
                 import winsound
-                winsound.PlaySound(partes[0], winsound.SND_FILENAME)
-                return 0, "", 0.0, 0.0
+                dur = _duracion_wav(partes[0])
+                if not _WINSOUND_LOCK.acquire(blocking=False):
+                    return 0, "", 0.0, 0.0
+                try:
+                    if v.ocupado:
+                        return 0, "", 0.0, 0.0
+                    winsound.PlaySound(partes[0], winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+                finally:
+                    _WINSOUND_LOCK.release()
+                return 0, "", dur, dur
             tanda = temporal("efecto-")
             util, total = armar_tanda(partes, tanda, silencio_ini=0.03, cola=v.cola_silencio)
             proc = subprocess.Popen(
                 v.reproductor + [tanda], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE, start_new_session=True)
+                stderr=subprocess.PIPE, **_popen_audio_kwargs())
             self._procs.add(proc)
             _, err = proc.communicate()
             return proc.returncode, err.decode("utf-8", "replace").strip(), util, total
@@ -1452,6 +1592,8 @@ class Efectos:
             v.anotar(f"ERROR {v.nombre_reproductor} rc={rc} [{nombre}] {err}")
 
     def callar(self):
+        if self.voces._windows:
+            _detener_winsound()
         for proc in list(self._procs):
             if proc.poll() is None:
                 try:
@@ -1522,12 +1664,16 @@ def probar_voces(voces, todas=False, salida=sys.stdout, efectos=None):
     info = _salida_de_audio()
     if info:
         p(f"  {info}")
-    for var in ("XDG_RUNTIME_DIR", "PIPEWIRE_RUNTIME_DIR", "PULSE_SERVER"):
-        p(f"  {var}={os.environ.get(var, '(no definida)')}")
+    if os.name != "nt":
+        for var in ("XDG_RUNTIME_DIR", "PIPEWIRE_RUNTIME_DIR", "PULSE_SERVER"):
+            p(f"  {var}={os.environ.get(var, '(no definida)')}")
     p(f"  log: {voces.log}")
     p()
     if not voces.disponible:
-        p(f"{FG_RED}No hay reproductor de audio (pw-play, paplay, aplay, ffplay o mpv).{RESET}")
+        if os.name == "nt":
+            p(f"{FG_RED}No hay reproductor de audio (winsound, ffplay o mpv).{RESET}")
+        else:
+            p(f"{FG_RED}No hay reproductor de audio (pw-play, paplay, aplay, ffplay o mpv).{RESET}")
         voces.anotar("PRUEBA sin reproductor disponible")
         return 1
     voces.anotar(f"PRUEBA inicio: reproductor={voces.nombre_reproductor} cola={voces.cola_silencio}s {info}")
@@ -2398,18 +2544,40 @@ def mostrar_resultado(partida, salida=sys.stdout):
     salida.flush()
 
 
+def _configurar_utf8():
+    """Reconfigura stdin/stdout/stderr a UTF-8 para evitar errores de codificación en Windows."""
+    for flujo in (sys.stdin, sys.stdout, sys.stderr):
+        reconf = getattr(flujo, "reconfigure", None)
+        if reconf is not None:
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def crear_motor(terminal, pedido="auto"):
     """Motor de cartas con imagen según la terminal, o None (solo texto)."""
     if cartas_imagen is None or not terminal.interactiva or not os.path.exists(cartas_imagen.DATOS):
         return None
     if pedido == "auto":
-        modo, motivo = cartas_imagen.detectar(terminal.entrada.fileno(), terminal.salida)
+        try:
+            modo, motivo = cartas_imagen.detectar(terminal.entrada.fileno(), terminal.salida)
+        except (OSError, ValueError):
+            modo, motivo = "bloques", "sin respuesta de la terminal"
         disponibles = None
     else:
         modo, motivo = pedido, "elegido con --cartas"
         disponibles = [pedido] + [m for m in ("bloques", "ascii") if m != pedido]
+    celda = None
+    if os.name == "nt" and modo == "sixel":
+        try:
+            celda = cartas_imagen.consultar_tamano_celda(terminal.entrada.fileno(), terminal.salida)
+        except (OSError, ValueError):
+            celda = None
+    if celda is None:
+        celda = terminal.celda()
     try:
-        motor = cartas_imagen.Motor(modo, disponibles, terminal.celda(), avisar=terminal.despertar)
+        motor = cartas_imagen.Motor(modo, disponibles, celda, avisar=terminal.despertar)
     except (OSError, ValueError):
         return None
     motor.motivo = motivo
@@ -2418,6 +2586,7 @@ def crear_motor(terminal, pedido="auto"):
 
 
 def main(argv=None):
+    _configurar_utf8()
     import argparse
     ap = argparse.ArgumentParser(
         description="Truco argentino 1 vs CPU en la terminal.",
@@ -2435,7 +2604,8 @@ def main(argv=None):
                          "otro por carta), real1 arrastre, real2 apoyo, real3 roce, B sintético")
     ap.add_argument("--probar-voces", nargs="?", const="cantos", choices=["cantos", "todas"],
                     help="reproducir cada canto y los efectos en orden y dejar un log en " + LOG_VOCES)
-    ap.add_argument("--reproductor", choices=sorted(REPRODUCTORES),
+    reproductores_cli = sorted(REPRODUCTORES) + (["winsound"] if os.name == "nt" else [])
+    ap.add_argument("--reproductor", choices=reproductores_cli,
                     help="forzar un reproductor de audio")
     ap.add_argument("--cartas", choices=["auto", "kitty", "sixel", "bloques", "ascii"], default="auto",
                     help="cómo dibujar las cartas (auto: kitty > sixel > bloques; [C] rota en partida)")
