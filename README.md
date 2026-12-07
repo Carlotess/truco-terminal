@@ -1,14 +1,15 @@
 # Truco de terminal
 
 **In English:** *Truco argentino* (the classic Argentine trick-taking card game), 1 player vs
-CPU, in your terminal. Plain Python 3.8+ with no dependencies, real 1878 Spanish deck
-images (kitty graphics protocol or Sixel, with a block/ASCII fallback for tmux, SSH and
-plain terminals), 2×3 trick table, spoken calls and recorded (CC0) card sounds. Linux,
-macOS and Windows.
+CPU or vs another person on the local network, in your terminal. Plain Python 3.8+ with no
+dependencies, real 1878 Spanish deck images (kitty graphics protocol or Sixel, with a
+block/ASCII fallback for tmux, SSH and plain terminals), 2×3 trick table, spoken calls and
+recorded (CC0) card sounds. Linux, macOS and Windows.
 Game UI and docs are in Spanish. Run it with `python3 truco.py`. MIT licensed.
 
-Truco argentino 1 vs CPU en la terminal, con cartas de la baraja Fournier de 1878, cantos
-hablados, sonido de naipes y anotador de fósforos. Python estándar, sin dependencias.
+Truco argentino 1 vs 1 en la terminal, contra la CPU o contra otra persona en la red local,
+con cartas de la baraja Fournier de 1878, cantos hablados, sonido de naipes y anotador de
+fósforos. Python estándar, sin dependencias.
 
 ![Mesa con una ronda resuelta, cartas dibujadas en ghostty](docs/juego_ghostty_mesa.png)
 
@@ -31,6 +32,16 @@ git clone https://github.com/Carlotess/truco-terminal.git
 cd truco-terminal
 python3 truco.py
 ```
+
+Arranca en un menú (flechas o el número y Enter):
+
+1. **Jugar contra la CPU**
+2. **Hostear una sala**: abre una partida en tu PC para que otro se una ([Jugar en red](#jugar-en-red))
+3. **Unirse a una sala**: busca las salas de la red local, o se escribe la IP a mano
+4. *Buscar un servidor*: todavía no (llega con el servidor dedicado)
+
+Con `N` cambiás tu nombre, que se muestra en la mesa del rival y queda guardado. Para ir
+directo a la partida contra la CPU, `python3 truco.py --cpu`.
 
 Gana el primero que llega a 30 puntos (15 malas y 15 buenas). Para una partida corta,
 `python3 truco.py --a 15`.
@@ -72,7 +83,95 @@ en la partida.
 | `--reproductor <nombre>` | Forzar un reproductor de audio (en Windows también `winsound`) |
 | `--salida-tty` | Dibujar en `/dev/tty` (no aplica en Windows) |
 | `--semilla N` | Mazo reproducible: la misma semilla reparte lo mismo |
+| `--cpu` | Jugar contra la CPU sin pasar por el menú |
+| `--crear-sala` | Hostear una sala sin pasar por el menú |
+| `--unirse [IP[:PUERTO]]` | Unirse a esa dirección; sin dirección, abre la lista de salas de la red |
+| `--nombre NOMBRE` | Tu nombre en la mesa (queda guardado) |
+| `--puerto N` | Puerto de la sala (por defecto 4747; si está ocupado se prueba el siguiente) |
+| `--escuchar IP` | Al hostear, escuchar solo en esa IP (por defecto en todas) |
 
+Sin terminal interactiva (por ejemplo, con la entrada redirigida) no hay menú y se juega
+contra la CPU, como antes. `--semilla` sola también va directo a la CPU.
+
+## Jugar en red
+
+Dos PCs en la misma red (el mismo Wi-Fi o router), cada una con el juego. Sirve entre
+Linux y Windows en cualquier sentido. Uno **hostea** y el otro **se une**:
+
+1. En la PC que hostea: `python3 truco.py` → **Hostear una sala**. La pantalla muestra
+   *Tu IP en la red* y el *Puerto* (4747), y queda esperando.
+2. En la otra PC: `python3 truco.py` → **Unirse a una sala**. Si la sala aparece en la
+   lista, Enter. Si no aparece (la búsqueda usa broadcast UDP y algunas redes o firewalls lo
+   bloquean), tocá `I` o directamente el primer número de la IP y escribí la dirección que
+   muestra el que hostea, por ejemplo `192.168.1.20` o `192.168.1.20:4747`. La última
+   dirección queda guardada.
+3. La partida empieza sola cuando el segundo entra. El que hostea juega como un cliente más:
+   el servidor corre dentro de su juego, reparte y controla las reglas.
+
+Atajos: `python3 truco.py --crear-sala` y `python3 truco.py --unirse 192.168.1.20`.
+
+En la partida las teclas son las mismas. Cada PC reproduce sus propios cantos y sonidos;
+los del rival salen con la voz que usa la CPU. Entre manos hay una pausa de unos segundos
+(Enter para seguir antes; reparte cuando los dos están listos). Si se corta la conexión un
+rato, el juego reintenta solo y la partida sigue donde estaba; mientras tanto el otro ve
+*Esperando…* y puede abandonar con Esc. Si el rival cierra el juego, aparece el aviso y se
+vuelve al menú.
+
+### En Windows
+
+1. **Python**: si `py --version` no contesta en una terminal, instalalo con
+   `winget install Python.Python.3.14` o desde
+   [python.org/downloads](https://www.python.org/downloads/) (si el instalador lo ofrece,
+   marcá *Add python.exe to PATH*). Después cerrá y volvé a abrir la terminal.
+2. **El juego**: con git (`winget install Git.Git`), igual que en Linux:
+   `git clone https://github.com/Carlotess/truco-terminal.git`. Sin git, bajá el ZIP desde
+   el botón *Code → Download ZIP* de GitHub y descomprimilo.
+3. **La terminal**: Windows Terminal (viene con Windows 11; en Windows 10, desde la
+   Microsoft Store o con `winget install Microsoft.WindowsTerminal`). En la carpeta del
+   juego, clic derecho → *Abrir en Terminal*.
+4. `py truco.py` (o `python truco.py`)
+
+La primera vez que hostees, el **Firewall de Windows Defender** pregunta si Python puede
+recibir conexiones: marcá **Redes privadas** y *Permitir acceso*. Si tu red figura como
+*Pública*, el permiso de redes privadas no alcanza: pasala a privada en *Configuración →
+Red e Internet → (tu Wi-Fi o Ethernet) → Tipo de perfil de red → Privada*. Si ya tocaste
+*Cancelar* o el aviso no apareció, en una terminal abierta como administrador:
+
+```bat
+netsh advfirewall firewall add rule name="Truco" dir=in action=allow protocol=TCP localport=4747 profile=private
+netsh advfirewall firewall add rule name="Truco (buscar)" dir=in action=allow protocol=UDP localport=4748 profile=private
+```
+
+Para unirse desde Windows no hace falta tocar nada.
+
+### En Linux
+
+`python3 truco.py` desde la carpeta del juego. Si el que hostea es Linux y el otro no lo
+encuentra ni escribiendo la IP, abrí los puertos (con `--permanent` queda para siempre):
+
+```sh
+# Fedora y otras con firewalld
+sudo firewall-cmd --add-port=4747/tcp --add-port=4748/udp
+# Ubuntu, Mint y otras con ufw
+sudo ufw allow 4747/tcp && sudo ufw allow 4748/udp
+```
+
+En la pantalla de la sala, `F` muestra esta ayuda para el sistema donde corre el juego, y
+aparece sola si a los 20 segundos no entró nadie.
+
+### Puertos y seguridad
+
+| Puerto | Para qué | Hace falta |
+|---|---|---|
+| 4747/tcp | La partida | Sí, en la PC que hostea |
+| 4748/udp | Que la sala aparezca en la lista | No: sin él se escribe la IP a mano |
+
+El protocolo es JSON por líneas, sin cifrar, pensado para la red de casa. El servidor no le
+cree nada al cliente: valida cada jugada con el motor, cada jugador recibe solo sus cartas
+(las del rival llegan cuando se juegan), y hay límites de tamaño, de mensajes y de
+conexiones. Los nombres llegan limpios de secuencias de escape y caracteres de control. El
+registro de la sala queda en `~/.cache/truco/servidor.log` (en Windows, en
+`%USERPROFILE%\.cache\truco`).
 ## Sonido
 
 Cada carta que llega a la mesa, tuya o de la CPU, suena como un naipe que se desliza y se
@@ -196,7 +295,7 @@ Implementadas:
 - El partido termina apenas alguien llega a la meta (30, o 15 con `--a 15`), aunque sea por
   el envido.
 
-Todavía falta la **flor**. Tampoco hay partidas de a dos contra dos ni en red.
+Todavía falta la **flor**. Tampoco hay partidas de a dos contra dos.
 
 La CPU decide con sus cartas y su tanto: canta o sube con buen juego, a veces miente
 (un truco o un envido sin nada), no quiere cuando no le conviene y con la falta envido
@@ -206,7 +305,10 @@ mira el marcador (la canta si ganarla le da el partido o si el rival está por g
 
 | Archivo | Qué es |
 |---|---|
-| `truco.py` | Juego: reglas (`ManoTruco`), CPU, tablero, teclado, voces y efectos |
+| `truco.py` | Juego en la terminal: tablero, teclado, voces, efectos y `JugadorLocal` |
+| `truco_motor.py` | Motor sin pantalla: reglas (`ManoTruco`), CPU, eventos, `vista_para` y `Mesa` |
+| `truco_red.py` | Protocolo de red, validación de mensajes, cliente con reconexión y búsqueda en la LAN |
+| `truco_servidor.py` | Servidor de salas (asyncio, sin pantalla): reparte y valida con el motor. Corre dentro del juego al hostear, o solo: `python3 truco_servidor.py --sala-unica --anunciar` |
 | `anotador.py` | Anotador de fósforos: panel lateral y versión compacta |
 | `cartas_imagen.py` | Cartas y fósforos como imagen (kitty y Sixel), bloques y detección de la terminal |
 | `tests/` | Tests con `unittest` |

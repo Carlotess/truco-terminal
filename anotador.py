@@ -24,6 +24,12 @@ ALTO_CUADRADO = 3
 NOMBRES = ("VOS", "CPU")
 
 
+def _titulo(nombre, puntos, ancho):
+    """ "VOS 7" en `ancho` columnas: si el nombre no entra, se acorta (el número nunca)."""
+    numero = str(puntos)
+    return f"{nombre[:max(1, ancho - len(numero) - 1)]} {numero}"
+
+
 def cuadrados_por_jugador(meta):
     return -(-meta // 5)
 
@@ -72,8 +78,8 @@ def alto_minimo(meta):
     return 1 + (2 if n > 3 else 1) + n * ALTO_CUADRADO
 
 
-def panel(puntos, previos, meta, filas_max, imagen=None):
-    """Panel vertical de ANCHO columnas: VOS a la izquierda, CPU a la derecha.
+def panel(puntos, previos, meta, filas_max, imagen=None, nombres=NOMBRES):
+    """Panel vertical de ANCHO columnas: VOS a la izquierda, el rival (CPU) a la derecha.
 
     puntos/previos: (vos, cpu). Los palitos por encima de `previos` salen resaltados.
     imagen: función opcional estados -> secuencia de imagen de SLOT x ALTO_CUADRADO celdas
@@ -87,7 +93,7 @@ def panel(puntos, previos, meta, filas_max, imagen=None):
     # una línea en blanco entre cuadrados si hay lugar
     hueco = 1 if filas_max >= alto_minimo(meta) + sum(len(g) - 1 for g in grupos) else 0
     mitad = ANCHO // 2
-    titulos = [f"{nombre} {p}".center(mitad) for nombre, p in zip(NOMBRES, puntos)]
+    titulos = [_titulo(nombre, p, mitad).center(mitad) for nombre, p in zip(nombres, puntos)]
     lineas = [_linea(TITULO + titulos[0] + RAYA + "│" + TITULO + titulos[1])]
     imagenes = []
     separador = RAYA + "│"
@@ -114,7 +120,7 @@ def panel(puntos, previos, meta, filas_max, imagen=None):
     return lineas, imagenes
 
 
-def tira(puntos, previos, meta, ancho):
+def tira(puntos, previos, meta, ancho, nombres=NOMBRES):
     """Versión compacta: 4 líneas de `ancho` columnas con los dos anotadores en fila."""
     n = cuadrados_por_jugador(meta)
     grupos = [range(0, 3), range(3, n)] if n > 3 else [range(0, n)]
@@ -122,7 +128,7 @@ def tira(puntos, previos, meta, ancho):
     bloques = []             # por jugador: 4 líneas y su ancho
     for jugador in (0, 1):
         filas = ["", "", "", ""]
-        titulo = f"{NOMBRES[jugador]} {puntos[jugador]}".ljust(nombre_ancho)
+        titulo = _titulo(nombres[jugador], puntos[jugador], nombre_ancho).ljust(nombre_ancho)
         for f in range(4):
             filas[f] = TITULO + titulo if f == 2 else " " * nombre_ancho
         largo = nombre_ancho

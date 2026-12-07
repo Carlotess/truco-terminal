@@ -520,6 +520,87 @@ class TestLimpiezaYTeclaC(unittest.TestCase):
         self.assertIn("\033[2J", f)
 
 
+def huerfanas_como_ghostty(texto):
+    """Ids kitty colocados (a=p) sin datos en la terminal, con las reglas de ghostty:
+    \033[2J y a=d,d=A descartan los datos de todas las imágenes ya transmitidas."""
+    datos, huerfanas = set(), []
+    for m in re.finditer(r"\033\[2J|\033_G([^;\033]*)", texto):
+        if m.group(0) == "\033[2J":
+            datos.clear()
+            continue
+        p = dict(kv.split("=", 1) for kv in m.group(1).split(",") if "=" in kv)
+        a = p.get("a", "t")
+        if a in ("t", "T") and "i" in p:
+            datos.add(p["i"])
+        elif a == "p" and p["i"] not in datos:
+            huerfanas.append(p["i"])
+        elif a == "d" and p.get("d") == "A":
+            datos.clear()
+    return huerfanas
+
+
+class TestKittyComoGhostty(unittest.TestCase):
+    """Ghostty borra los datos de las imágenes al limpiar la pantalla: después de cada
+    \033[2J lo que se coloca tiene que volver a transmitirse."""
+
+    def mesa_con_los_anchos(self):
+        st = estado_mitad_de_mano()
+        st.mano_jug = [Carta(4, "Copas")]
+        st.mesa_cpu = [Carta(12, "Copas"), Carta(1, "Bastos"), None]
+        st.mesa_jug = [Carta(1, "Espadas"), Carta(2, "Copas"), None]
+        st.rondas = ["J", "C"]
+        st.num_ronda = 2
+        return st
+
+    def test_los_anchos_del_menu_se_ven_en_la_mesa(self):
+        t = TerminalFalsa()
+        m = motor("kitty")
+        truco.Pantalla(t, m).dibujar("MENÚ", truco.cuerpo_menu(0, "Ana"), "pie")
+        menu = t.escrito()
+        anchos = {m._kitty_ids["1E"], m._kitty_ids["1B"]}       # el menú los manda de adorno
+        self.assertTrue(all(f"i={i}" in menu for i in anchos))
+        # como correr_menu: otra pantalla (sala abierta), la partida y de vuelta al menú
+        truco.Pantalla(t, m).dibujar("SALA ABIERTA", ["Esperando rival…"], "pie")
+        ui = truco.Interfaz(t, self.mesa_con_los_anchos(), None, m)
+        ui.dibujar("pie")
+        ui.dibujar("pie")
+        mesa = t.salida.getvalue()
+        truco.Pantalla(t, m).dibujar("MENÚ", truco.cuerpo_menu(0, "Ana"), "pie")
+        texto = menu + mesa + t.escrito()
+        self.assertEqual(huerfanas_como_ghostty(texto), [])
+        colocadas = set(re.findall(r"a=p,i=(\d+)", mesa))
+        self.assertTrue({str(i) for i in anchos} <= colocadas)   # los dos anchos en la mesa
+
+    def test_si_solo_cambian_las_medidas_tambien_se_retransmite(self):
+        t = TerminalFalsa()
+        m = motor("kitty")
+        ui = truco.Interfaz(t, self.mesa_con_los_anchos(), None, m)
+        ui.dibujar("pie")
+        original = truco.disposicion_tablero
+
+        def mas_chicas(*a, **k):
+            (w, r), lugar = original(*a, **k)
+            return (w - 2, r - 2), lugar
+        with mock.patch.object(truco, "disposicion_tablero", mas_chicas):
+            ui.dibujar("pie")
+        f = t.salida.getvalue()
+        self.assertEqual(f.count("\033[2J"), 1)
+        self.assertEqual(huerfanas_como_ghostty(f), [])
+
+    def test_sixel_bloques_y_ascii_no_dependen_de_lo_ya_mandado(self):
+        for modo in ("sixel", "bloques", "ascii"):
+            t = TerminalFalsa()
+            m = motor(modo)
+            truco.Pantalla(t, m).dibujar("MENÚ", truco.cuerpo_menu(0, "Ana"), "pie")
+            truco.Pantalla(t, m).dibujar("SALA ABIERTA", ["Esperando rival…"], "pie")
+            t.escrito()
+            truco.Interfaz(t, self.mesa_con_los_anchos(), None, m).dibujar("pie")
+            f = t.escrito()
+            self.assertNotIn("\033_G", f, modo)
+            if modo == "sixel":                 # cada carta va entera en cada frame
+                self.assertEqual(f.count("\033P0;1;0q"), 5)
+
+
 class TestTiempos(unittest.TestCase):
     def test_frame_en_caliente_rapido(self):
         for modo in ("kitty", "sixel"):
