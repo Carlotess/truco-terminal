@@ -1,4 +1,7 @@
-"""Truco argentino 1 vs CPU en la terminal (Python estándar, colores ANSI)."""
+"""Truco argentino en la terminal: contra la CPU o en red (Python estándar, colores ANSI)."""
+import collections
+import json
+import math
 import os
 import random
 import re
@@ -10,6 +13,7 @@ import time
 import unicodedata
 
 import anotador
+import truco_red as red
 # Las reglas, la IA y la mesa viven en truco_motor (sin pantalla ni audio). Se reexportan
 # acá los nombres que usan la pantalla, los tests y las herramientas.
 from truco_motor import (  # noqa: F401
@@ -354,6 +358,18 @@ class Estado:
         self.cantado = ""            # canto esperando respuesta (ej. "¿RETRUCO?")
         self.ganador_ronda = None    # "J", "C" o "P" cuando la mesa acaba de cerrar una ronda
         self.cartel = ""             # aviso grande de fin de mano / partido
+        self.rival = "CPU"           # nombre del rival (en red, el que eligió; ya limpio)
+        self.aviso = ""              # en red: estado de la conexión (primera línea de la barra)
+
+
+def rotulo(nombre, ancho=10):
+    """El nombre del rival como rótulo de la mesa: en mayúsculas y corto ("CPU", "ANA")."""
+    return (nombre or "RIVAL").upper()[:ancho].strip() or "RIVAL"
+
+
+def _la(rival):
+    """ "la CPU" o el nombre: para "La CPU ganó…" / "Ana ganó…"."""
+    return "La CPU" if rival == "CPU" else rival
 
 
 def _fila(contenido, bg, ancho, alinear="izq", fg=""):
@@ -363,8 +379,9 @@ def _fila(contenido, bg, ancho, alinear="izq", fg=""):
 
 
 def _fila_titulo(st, ancho):
-    mano_txt = "VOS" if st.es_mano else "CPU"
-    header = (f" TRUCO ARGENTINO │ VOS: {st.pts_jug}/{st.meta} │ CPU: {st.pts_cpu}/{st.meta}"
+    r = rotulo(st.rival)
+    mano_txt = "VOS" if st.es_mano else r
+    header = (f" TRUCO ARGENTINO │ VOS: {st.pts_jug}/{st.meta} │ {r}: {st.pts_cpu}/{st.meta}"
               f" │ MANO: {mano_txt} │ {NOMBRES_APUESTA[st.nivel_truco]}"
               + (f" │ {st.cantado}" if st.cantado else "") + " ")
     if ancho_visible(header) > ancho:
@@ -374,6 +391,7 @@ def _fila_titulo(st, ancho):
 
 def _fila_rondas_y_cpu(st, ancho):
     """Barra compacta de rondas y cartas restantes de la CPU, ajustada a `ancho`."""
+    r = rotulo(st.rival)
     badges = []
     badges_cortos = []
     for i in range(3):
@@ -383,8 +401,8 @@ def _fila_rondas_y_cpu(st, ancho):
                 badges.append(f"{FG_GREEN}[R{i+1}: VOS]")
                 badges_cortos.append(f"{FG_GREEN}[{i+1}:V]")
             elif r == "C":
-                badges.append(f"{FG_RED}[R{i+1}: CPU]")
-                badges_cortos.append(f"{FG_RED}[{i+1}:C]")
+                badges.append(f"{FG_RED}[R{i+1}: {r}]")
+                badges_cortos.append(f"{FG_RED}[{i+1}:{r[0]}]")
             else:
                 badges.append(f"{FG_GOLD}[R{i+1}: PARDA]")
                 badges_cortos.append(f"{FG_GOLD}[{i+1}:P]")
@@ -393,10 +411,10 @@ def _fila_rondas_y_cpu(st, ancho):
             badges_cortos.append(f"{FG_GRAY}[{i+1}:-]")
     n_cpu = len(st.mano_cpu)
     fichas = " ".join(["▪"] * n_cpu) if n_cpu else "—"
-    largo = f"  Ronda {st.num_ronda}/3 │ " + " ".join(badges) + f" {FG_WHITE}│ {FG_CYAN}{BOLD}CPU: {fichas}{RESET}"
+    largo = f"  Ronda {st.num_ronda}/3 │ " + " ".join(badges) + f" {FG_WHITE}│ {FG_CYAN}{BOLD}{r}: {fichas}{RESET}"
     if ancho_visible(largo) <= ancho:
         return _fila(largo, BG_FELT, ancho, "izq", FG_WHITE)
-    corto = f" R{st.num_ronda}/3 │ " + " ".join(badges_cortos) + f" {FG_WHITE}│ {FG_CYAN}{BOLD}CPU:{n_cpu}{RESET}"
+    corto = f" R{st.num_ronda}/3 │ " + " ".join(badges_cortos) + f" {FG_WHITE}│ {FG_CYAN}{BOLD}{r[:4]}:{n_cpu}{RESET}"
     return _fila(corto, BG_FELT, ancho, "izq", FG_WHITE)
 
 
@@ -406,7 +424,11 @@ def _filas_pie(st, pie, ancho):
     msg = ((envuelto or [""]) + [""])[:2]
     if len(envuelto) > 2:
         msg[1] = recortar(msg[1] + " ...", ancho - 2)
-    abajo = [_fila(" " + m, BG_HEADER, ancho, "izq", FG_WHITE + BOLD) for m in msg]
+    colores = [FG_WHITE + BOLD] * 2
+    if st.aviso:        # en red: el estado de la conexión arriba y lo último que pasó abajo
+        msg = [recortar(st.aviso, ancho - 2), recortar(envuelto[-1] if envuelto else "", ancho - 2)]
+        colores[0] = FG_GOLD + BOLD
+    abajo = [_fila(" " + m, BG_HEADER, ancho, "izq", c) for m, c in zip(msg, colores)]
     abajo.append(_fila(" " + recortar(pie, ancho - 2), BG_HEADER, ancho, "izq", FG_CYAN + BOLD))
     return abajo
 
@@ -420,7 +442,7 @@ def _anotado(st):
 
 def _tira_anotador(st, ancho):
     pts, previos = _anotado(st)
-    return anotador.tira(pts, previos, st.meta, ancho)
+    return anotador.tira(pts, previos, st.meta, ancho, ("VOS", rotulo(st.rival)))
 
 
 def _componer(ancho, piezas, fondo=BG_FELT):
@@ -500,10 +522,11 @@ def disposicion_tablero(motor, ancho, alto, meta):
     return medidas_tablero(motor, ancho, alto), None
 
 
-def _etiqueta_ronda_mesa(resultado, ancho, reciente=False):
-    """Indicador entre la fila CPU (arriba) y la fila VOS (abajo) para una ronda cerrada."""
+def _etiqueta_ronda_mesa(resultado, ancho, reciente=False, rival="CPU"):
+    """Indicador entre la fila del rival (arriba) y la fila VOS (abajo) para una ronda cerrada."""
     if resultado == "C":
-        txt = "▲ GANA CPU" if ancho >= 10 else "▲ CPU"
+        r = rotulo(rival)
+        txt = f"▲ GANA {r}" if len(f"▲ GANA {r}") <= ancho else f"▲ {r}"[:ancho]
         color = BG_ORO_BARRA + FG_TINTA + BOLD if reciente else FG_RED + BOLD
     elif resultado == "J":
         txt = "▼ GANA VOS" if ancho >= 10 else "▼ VOS"
@@ -536,6 +559,7 @@ def armar_tablero(st, pie="", ancho=ANCHO_MAX, alto=45, motor=None):
     filas = [_fila_titulo(st, ancho)]
     filas.append(_fila_rondas_y_cpu(st, ancho_juego))
     imagenes = []
+    rival = rotulo(st.rival)
 
     def carta_en(fila, col, carta, cols, rows):
         """Líneas de la caja de la carta. En kitty/sixel reserva el lugar y, si la imagen
@@ -576,12 +600,12 @@ def armar_tablero(st, pie="", ancho=ANCHO_MAX, alto=45, motor=None):
         if carta is not None:
             cajas_cpu.append((cols_x[i], carta_en(f_cpu, cols_x[i], carta, W, R)))
         else:
-            etq = f"CPU {i + 1}ª" if W - 2 >= 6 else f"{i + 1}ª"
+            etq = f"{rival} {i + 1}ª" if len(f"{rival} {i + 1}ª") <= W - 2 else f"{i + 1}ª"
             cajas_cpu.append((cols_x[i], _ranura(W, R, etq)))
     for fila_rel in range(R):
         piezas = [(c, l[fila_rel]) for c, l in cajas_cpu]
         if fila_rel == R // 2:
-            piezas.append((x_mesa, FG_CYAN + BOLD + "CPU".center(LABEL_MESA - 1) + " " + RESET))
+            piezas.append((x_mesa, FG_CYAN + BOLD + rival[:LABEL_MESA - 1].center(LABEL_MESA - 1) + " " + RESET))
         filas.append(_componer(ancho_juego, piezas))
 
     # Franja intermedia entre CPU y VOS: ganador de cada ronda o indicador en juego
@@ -589,7 +613,7 @@ def armar_tablero(st, pie="", ancho=ANCHO_MAX, alto=45, motor=None):
     for i in range(3):
         if i < len(st.rondas):
             reciente = st.ganador_ronda is not None and i == len(st.rondas) - 1
-            inter.append((cols_x[i], _etiqueta_ronda_mesa(st.rondas[i], W, reciente=reciente)))
+            inter.append((cols_x[i], _etiqueta_ronda_mesa(st.rondas[i], W, reciente=reciente, rival=st.rival)))
         elif (mesa_cpu[i] is not None) != (mesa_jug[i] is not None):
             inter.append((cols_x[i], FG_GRAY + "vs".center(W) + RESET))
     filas.append(_componer(ancho_juego, inter))
@@ -657,7 +681,8 @@ def armar_tablero(st, pie="", ancho=ANCHO_MAX, alto=45, motor=None):
             filas += [_fila("", BG_FELT, ancho_juego)] * faltan
         panel, palitos = anotador.panel(
             pts, previos, st.meta, len(filas) - 1,
-            (lambda e: motor.palitos(e, anotador.SLOT, anotador.ALTO_CUADRADO)) if motor is not None else None)
+            (lambda e: motor.palitos(e, anotador.SLOT, anotador.ALTO_CUADRADO)) if motor is not None else None,
+            ("VOS", rival))
         for i in range(1, len(filas)):
             if i - 1 < len(panel):
                 filas[i] = filas[i] + BG_FELT + " " + RESET + panel[i - 1] + BG_FELT + " " + RESET
@@ -705,6 +730,12 @@ class FinEntrada(Exception):
 
 
 REDIBUJAR = "\x00REDIBUJAR"   # "tecla" especial: la terminal cambió de tamaño
+SIN_TECLA = "\x00SIN_TECLA"   # leer_tecla(espera=...) terminó sin que se tocara nada
+ARRIBA = "\x00ARRIBA"         # flechas y Esc (solo con leer_tecla(flechas=True))
+ABAJO = "\x00ABAJO"
+ESC = "\x00ESC"
+_FLECHAS = {"\x1b[A": ARRIBA, "\x1bOA": ARRIBA, "\x1b[B": ABAJO, "\x1bOB": ABAJO,
+            "[A": ARRIBA, "OA": ARRIBA, "[B": ABAJO, "OB": ABAJO}
 
 
 def _entero_env(nombre):
@@ -932,10 +963,11 @@ class Terminal:
         self.salida.flush()
 
     # --- teclado ---
-    def _leer_tecla_windows(self):
+    def _leer_tecla_windows(self, espera=None, flechas=False, crudo=False):
         import msvcrt
         if self._ultimo_tamano is None:
             self._ultimo_tamano = self.tamano()
+        fin = None if espera is None else time.monotonic() + espera
         while True:
             if self._despertar_ev.is_set():
                 self._despertar_ev.clear()
@@ -947,45 +979,68 @@ class Terminal:
             if msvcrt.kbhit():
                 ch = msvcrt.getwch()
                 if ch in ("\x00", "\xe0"):   # tecla especial: descartar el segundo código
-                    if msvcrt.kbhit():
-                        msvcrt.getwch()
+                    codigo = msvcrt.getwch() if msvcrt.kbhit() else ""
+                    if flechas:
+                        return {"H": ARRIBA, "P": ABAJO}.get(codigo, "")
                     return ""
                 if ch == "\x1b":             # Esc o secuencia VT: drenar brevemente y descartar
                     ahora = time.monotonic()
                     limite = ahora + 0.025
                     tope = ahora + 0.10
+                    resto = ""
                     while time.monotonic() < min(limite, tope):
                         if msvcrt.kbhit():
-                            msvcrt.getwch()
+                            resto += msvcrt.getwch()
                             limite = time.monotonic() + 0.01
                         else:
                             time.sleep(0.002)
+                    if flechas:
+                        return _FLECHAS.get(resto, "" if resto else ESC)
                     return ""
                 if ch == "\x03":
                     raise KeyboardInterrupt
+                if crudo:
+                    return "\n" if ch == "\r" else ch
                 return "\n" if ch == "\r" else ch.upper()
-            if self._despertar_ev.wait(timeout=0.04):
+            pausa = 0.04
+            if fin is not None:
+                pausa = min(pausa, fin - time.monotonic())
+                if pausa <= 0:
+                    return SIN_TECLA
+            if self._despertar_ev.wait(timeout=pausa):
                 self._despertar_ev.clear()
                 return REDIBUJAR
 
-    def leer_tecla(self):
-        """Una tecla en mayúscula. Sin TTY lee una línea completa con input()."""
+    def leer_tecla(self, espera=None, flechas=False, crudo=False):
+        """Una tecla en mayúscula. Sin TTY lee una línea completa con input().
+
+        espera: segundos como mucho (después devuelve SIN_TECLA); None espera para siempre.
+        flechas: devolver ARRIBA, ABAJO y ESC en vez de ignorarlas (menús).
+        crudo: el texto tal cual se tipeó, sin pasar a mayúsculas (nombres, direcciones)."""
         if not self.interactiva:
+            if espera is not None:      # sin terminal no hay teclas que esperar
+                time.sleep(min(espera, 0.05))
+                return SIN_TECLA
             try:
                 linea = self.entrada.readline()
             except EOFError:
                 raise FinEntrada()
             if not linea:
                 raise FinEntrada()
+            if crudo:
+                return linea.strip("\r\n") + "\n"
             linea = linea.strip().upper()
             return linea if linea else "\n"
         if os.name == "nt":
-            return self._leer_tecla_windows()
+            return self._leer_tecla_windows(espera, flechas, crudo)
         fd = self.entrada.fileno()
-        if self._aviso_r is not None:
+        if self._aviso_r is not None or espera is not None:
             import select
-            listos, _, _ = select.select([fd, self._aviso_r], [], [])
-            if self._aviso_r in listos:
+            fds = [fd] if self._aviso_r is None else [fd, self._aviso_r]
+            listos, _, _ = select.select(fds, [], [], espera)
+            if not listos:
+                return SIN_TECLA
+            if self._aviso_r is not None and self._aviso_r in listos:
                 try:
                     while os.read(self._aviso_r, 64):
                         pass
@@ -996,7 +1051,11 @@ class Terminal:
         if not datos:
             raise FinEntrada()
         if datos.startswith("\x1b"):     # flechas y otras secuencias: ignorar
+            if flechas:
+                return _FLECHAS.get(datos, ESC if datos == "\x1b" else "")
             return ""
+        if crudo:
+            return datos.replace("\r\n", "\n").replace("\r", "\n")
         ch = datos[0]
         return "\n" if ch in ("\r", "\n") else ch.upper()
 
@@ -1601,10 +1660,15 @@ def probar_voces(voces, todas=False, salida=sys.stdout, efectos=None):
     return 1 if fallos else 0
 
 
+class Interrumpir(Exception):
+    """Llegó algo de la red que el bucle de la partida tiene que atender ya."""
+
+
 class Interfaz:
     """Une el estado del juego con la terminal."""
 
     def __init__(self, terminal, estado, voces=None, motor=None, efectos=None):
+        self.al_despertar = None     # en red: se llama al despertar; True corta pedir()
         self.efectos = efectos
         self.t = terminal
         self.st = estado
@@ -1700,6 +1764,8 @@ class Interfaz:
         while True:
             entra = self.dibujar(pie)
             tecla = self.t.leer_tecla()
+            if tecla == REDIBUJAR and self.al_despertar is not None and self.al_despertar():
+                raise Interrumpir()
             if tecla == REDIBUJAR or not entra:
                 continue        # cambió el tamaño, llegó una imagen o la terminal es chica
             self._t_tecla = time.perf_counter()
@@ -1715,6 +1781,30 @@ class Interfaz:
 
     def seguir(self):
         self.pedir("Enter (o cualquier tecla) para seguir")
+
+    def pausa(self, segundos, texto):
+        """Como seguir(), pero sigue sola a los `segundos`: en red nadie espera la tecla del
+        otro. `texto` puede llevar {s} (los segundos que faltan)."""
+        if not self.t.interactiva:
+            return
+        fin = time.monotonic() + segundos
+        while True:
+            resto = fin - time.monotonic()
+            if resto <= 0:
+                return
+            self.dibujar(texto.format(s=math.ceil(resto)))
+            tecla = self.t.leer_tecla(espera=resto - math.ceil(resto) + 1)
+            if tecla == REDIBUJAR:
+                if self.al_despertar is not None:
+                    self.al_despertar()         # lo que llegó queda para después de la pausa
+                continue
+            if tecla in (SIN_TECLA, ""):
+                continue
+            if tecla == "V" and self.voces is not None:
+                rotar_sonido(self.voces, self.efectos)
+                continue
+            self.vistos = (self.st.pts_jug, self.st.pts_cpu)
+            return
 
 
 # ==========================================
@@ -1737,11 +1827,12 @@ def _vista_de(st, v, ultima_baza=False):
     if ultima_baza and not bazas[-1] and len(bazas) > 1:
         st.num_ronda = len(bazas) - 1            # la mesa muestra la ronda que se cerró
     st.cartel = ""
+    la = _la(st.rival).upper()
     if v["terminada"]:
         if v["ganador"]:
-            st.cartel = "¡GANASTE LA MANO!" if v["ganador"] == "J" else "LA CPU GANÓ LA MANO"
+            st.cartel = "¡GANASTE LA MANO!" if v["ganador"] == "J" else f"{la} GANÓ LA MANO"
         if v["partida_terminada"]:
-            st.cartel = "¡GANASTE EL PARTIDO!" if v["partida_ganador"] == "J" else "LA CPU GANÓ EL PARTIDO"
+            st.cartel = "¡GANASTE EL PARTIDO!" if v["partida_ganador"] == "J" else f"{la} GANÓ EL PARTIDO"
     st.nivel_truco = v["nivel"]
     st.envido_jug = v["mi_envido"]
     st.mano_jug = [Carta.from_dict(c) for c in v["mis_cartas"]]
@@ -1763,17 +1854,17 @@ def _vista_de(st, v, ultima_baza=False):
         st.cantado = ""
 
 
-def _texto_evento(e):
-    """Texto de la barra: los cantos van con quién los dijo ("CPU: ¡Truco!")."""
-    texto = texto_evento(e)
+def _texto_evento(e, rival="CPU"):
+    """Texto de la barra: los cantos van con quién los dijo ("CPU: ¡Truco!", "Ana: ¡Truco!")."""
+    texto = texto_evento(e, "J", rival)
     if e.quien is None or e.voz is None:
         return texto
-    return f"{QUIEN[e.quien]}: {texto}"
+    return f"{QUIEN['J'] if e.quien == 'J' else rival}: {texto}"
 
 
-def _mensaje(eventos, ancho=ANCHO_MAX - 2, lineas=2):
+def _mensaje(eventos, ancho=ANCHO_MAX - 2, lineas=2, rival="CPU"):
     """Los eventos más recientes que entran en la barra."""
-    partes = [_texto_evento(e) for e in eventos]
+    partes = [_texto_evento(e, rival) for e in eventos]
     while partes:
         texto = "  ".join(partes)
         if len(textwrap.wrap(texto, ancho)) <= lineas:
@@ -1831,9 +1922,10 @@ class JugadorLocal(Jugador):
     """Quien juega frente a esta terminal: dibuja la mesa, pide la tecla, hace sonar
     voces y cartas y marca las pausas. Solo recibe su vista (vos sos "J")."""
 
-    def __init__(self, ui, terminal, voces=None, efectos=None):
+    def __init__(self, ui, terminal, voces=None, efectos=None, pausa_ronda=None):
         self.ui = ui
         self.st = ui.st
+        self.pausa_ronda = pausa_ronda   # None: "Enter para seguir"; en red, segundos
         self.terminal = terminal
         self.voces = voces
         self.efectos = efectos
@@ -1850,7 +1942,27 @@ class JugadorLocal(Jugador):
 
     def _mostrar(self, vista, ultima_baza=False, extra=()):
         _vista_de(self.st, vista, ultima_baza)
-        self.st.mensaje = _mensaje(self.eventos[self.desde:] + list(extra))
+        self.st.mensaje = _mensaje(self.eventos[self.desde:] + list(extra), rival=self.st.rival)
+
+    def _seguir_ronda(self):
+        if self.pausa_ronda is None:
+            self.ui.seguir()
+        else:
+            self.ui.pausa(self.pausa_ronda, "Ronda cerrada · seguimos en {s} s   [Enter] seguir")
+
+    def antes_de_eventos(self, eventos):
+        """En red: la carta que llega espera lo mismo que antes_de_accion() en local."""
+        for e in eventos:
+            if e.carta:
+                self._esperar_mesa(self.libre if e.quien == "J" else self.listo)
+                return
+
+    def reanudar(self, eventos, vista):
+        """Después de reconectar: la foto completa de la mano."""
+        self.eventos = list(eventos)
+        self.desde = 0
+        self.rondas_vistas = len(vista["rondas"])
+        self._mostrar(vista, ultima_baza=True)
 
     def empezar_mano(self, eventos, vista):
         self.eventos = list(eventos)
@@ -1890,7 +2002,7 @@ class JugadorLocal(Jugador):
         if len(vista["rondas"]) > self.rondas_vistas and not vista["terminada"]:
             self.rondas_vistas = len(vista["rondas"])
             self._mostrar(vista, ultima_baza=True)
-            self.ui.seguir()
+            self._seguir_ronda()
             self.desde = len(self.eventos)
 
     def terminar_mano(self, vista):
@@ -1909,6 +2021,714 @@ def jugar_truco(terminal, rng=random, voces=None, meta=META, motor=None, puntos=
     local = JugadorLocal(ui, terminal, voces, efectos)
     mesa = Mesa({"J": local, "C": JugadorCPU(rng)}, meta=meta, rng=rng, puntos=puntos, mano="J")
     return mesa.jugar()
+
+
+# ==========================================
+# PARTIDA EN RED (cliente: la mesa la lleva el servidor)
+# ==========================================
+PAUSA_RONDA_RED = 2.5       # en red la ronda cerrada se ve este tiempo (o hasta una tecla)
+
+
+class PartidaRed:
+    """Juega en esta terminal la partida que lleva un servidor (propio al hostear o ajeno).
+
+    Usa la misma pantalla y el mismo JugadorLocal que contra la CPU: lo que llega por la
+    red se traduce a empezar_mano / notificar / elegir. El hilo del cliente avisa con
+    terminal.despertar(); mientras se espera una tecla, lo urgente corta la espera."""
+
+    def __init__(self, terminal, cliente, rival, voces=None, motor=None, efectos=None,
+                 pausa_ronda=PAUSA_RONDA_RED):
+        self.t = terminal
+        self.cliente = cliente
+        self.st = Estado()
+        self.st.rival = rival or "Rival"
+        self.ui = Interfaz(terminal, self.st, voces, motor, efectos)
+        self.ui.al_despertar = self._al_despertar
+        self.local = JugadorLocal(self.ui, terminal, voces, efectos, pausa_ronda=pausa_ronda)
+        self.pendientes = collections.deque()
+        self.vista = None
+        self.turno = None           # la vista en la que me toca y todavía no jugué
+        self.fin_pausa = None       # entre manos: cuándo reparte el servidor
+        self.listo = False
+        self.rival_fuera = False    # el rival se desconectó y se lo espera
+        self.reconectando = None    # número de intento, mientras se reconecta
+        self.aviso_temporal = ("", 0.0)
+
+    # --- mensajes ---
+    def _avisar(self, texto, segundos=4.0):
+        self.aviso_temporal = (texto, time.monotonic() + segundos)
+
+    def _texto_aviso(self):
+        if self.reconectando:
+            return f"Se cortó la conexión. Reconectando… (intento {self.reconectando})"
+        if self.rival_fuera:
+            return f"{self.st.rival} se desconectó; se lo espera unos minutos.  [Esc] abandonar"
+        texto, hasta = self.aviso_temporal
+        if texto and time.monotonic() >= hasta:
+            self.aviso_temporal = ("", 0.0)         # vencido: deja de hacer falta el reloj
+            return ""
+        return texto
+
+    def _aviso(self, m):
+        """Atiende lo que solo cambia el aviso. True si ya no hace falta hacer nada más."""
+        t = m["t"]
+        if t == "rival" and m["estado"] == "desconectado":
+            self.rival_fuera = True
+            return True
+        if t == "rival" and m["estado"] == "volvio":
+            self.rival_fuera = False
+            self._avisar(f"{self.st.rival} volvió a la partida.")
+            return True
+        if t == "_red" and m["estado"] == "reconectando":
+            self.reconectando = m["intento"]
+            return True
+        if t == "_red" and m["estado"] == "reconectado":
+            self.reconectando = None
+            self._avisar("Conexión recuperada.")
+            return True
+        if t == "sala":
+            if m.get("rival"):
+                self.st.rival = m["rival"]
+            return True
+        if t == "error":
+            if m["codigo"] in ("viejo", "accion_invalida", "fuera_de_tiempo"):
+                self._avisar("Esa jugada ya no valía: elegí de nuevo.")
+            return True
+        return t in ("cerrando", "bienvenida")
+
+    def _drenar(self):
+        while True:
+            m = self.cliente.recibir()
+            if m is None:
+                return
+            if not self._aviso(m):
+                self.pendientes.append(m)
+
+    def _al_despertar(self):
+        self._drenar()
+        self.st.aviso = self._texto_aviso()
+        return bool(self.pendientes)
+
+    def _pie_espera(self):
+        if self.fin_pausa is not None:
+            resto = max(0, math.ceil(self.fin_pausa - time.monotonic()))
+            if self.listo:
+                return f"Listo. Esperando a {self.st.rival}… (reparte en {resto} s)"
+            return f"Próxima mano en {resto} s   [Enter] seguir ya"
+        if self.reconectando or self.rival_fuera:
+            return "Esperando…   [Esc] abandonar"
+        return f"Juega {self.st.rival}…"
+
+    def _siguiente(self):
+        """El próximo mensaje para el bucle, dibujando la mesa mientras se espera."""
+        dibujado = None
+        while True:
+            self._drenar()
+            if self.pendientes:
+                return self.pendientes.popleft()
+            self.st.aviso = self._texto_aviso()
+            pie = self._pie_espera()
+            if (pie, self.st.aviso) != dibujado:
+                self.ui.dibujar(pie)
+                dibujado = (pie, self.st.aviso)
+            reloj = self.fin_pausa is not None or self.aviso_temporal[0] or not self.t.interactiva
+            tecla = self.t.leer_tecla(espera=0.5 if reloj else None, flechas=True)
+            if tecla == REDIBUJAR:
+                dibujado = None
+            elif tecla == "V" and self.ui.voces is not None:
+                rotar_sonido(self.ui.voces, self.ui.efectos)
+                dibujado = None
+            elif tecla == ESC and (self.rival_fuera or self.reconectando):
+                return {"t": "_abandono"}
+            elif tecla == "\n" and self.fin_pausa is not None and not self.listo:
+                self.listo = True
+                self.cliente.enviar({"t": "listo"})
+
+    # --- la partida ---
+    def _estado(self, m):
+        vista = m["vista"]
+        eventos = [Evento.from_dict(e) for e in m["eventos"]]
+        self.vista = vista
+        self.turno = None
+        if m["tipo"] == "mano":
+            self.fin_pausa, self.listo = None, False
+            self.local.empezar_mano(eventos, vista)
+            self.local._mostrar(vista)
+        elif m["tipo"] == "accion":
+            self.local.antes_de_eventos(eventos)
+            self.local.notificar(eventos, vista)
+        else:
+            self.local.reanudar(eventos, vista)
+        if vista["terminada"]:
+            if not vista["partida_terminada"]:
+                if m["tipo"] != "completo" or self.fin_pausa is None:
+                    self.listo = False
+                self.fin_pausa = time.monotonic() + (m.get("pausa") or 0)
+            self.local._mostrar(vista, ultima_baza=True)
+        elif vista["quien_actua"] == "J":
+            self.turno = vista
+
+    def _cartel_final(self, cartel, aviso):
+        self.cliente.cerrar(chau=False)
+        self.st.mano_jug = []
+        self.st.cartel = cartel
+        self.st.aviso = aviso
+        self.ui.al_despertar = None
+        self.ui.pedir("Enter para volver al menú", {"\n"})
+
+    def jugar(self):
+        """Juega hasta el final. Devuelve (motivo, puntos vos-rival): motivo es "fin",
+        "se_fue", "perdida" o "abandono"."""
+        while True:
+            if self.turno is not None:
+                self._drenar()
+            if self.turno is not None and not self.pendientes:
+                vista = self.turno
+                try:
+                    accion = self.local.elegir(vista)
+                except Interrumpir:
+                    continue                 # lo nuevo se atiende y, si sigue, se vuelve a pedir
+                self.turno = None
+                self.cliente.enviar({"t": "accion", "seq": vista["seq"], "a": accion})
+                continue
+            m = self._siguiente()
+            t = m["t"]
+            puntos = (self.st.pts_jug, self.st.pts_cpu)
+            if t == "estado":
+                self._estado(m)
+                if self.vista["partida_terminada"]:
+                    self.cliente.cerrar(chau=False)
+                    self.local._mostrar(self.vista, ultima_baza=True, extra=[Evento("fin_partido")])
+                    self.st.aviso = ""
+                    self.ui.al_despertar = None
+                    self.ui.pedir("Fin del partido.  Enter para volver al menú", {"\n"})
+                    return "fin", (self.st.pts_jug, self.st.pts_cpu)
+            elif t == "rival" and m["estado"] == "se_fue":
+                self._cartel_final(f"{rotulo(self.st.rival, 14)} SE FUE",
+                                   f"{self.st.rival} se fue de la partida.")
+                return "se_fue", puntos
+            elif t == "_red" and m["estado"] == "perdida":
+                motivo = m.get("motivo")
+                texto = {"cerrando": "La sala se cerró.",
+                         "rechazada": "La sala ya no existe (¿el que hostea cerró el juego?).",
+                         "sin_respuesta": "No se pudo volver a conectar con la sala."}.get(
+                             motivo, "Se perdió la conexión con la sala.")
+                self._cartel_final("SE CORTÓ LA CONEXIÓN", texto)
+                return "perdida", puntos
+            elif t == "_abandono":
+                self.cliente.cerrar(chau=True)
+                return "abandono", puntos
+
+
+# ==========================================
+# CONFIGURACIÓN (nombre y última dirección)
+# ==========================================
+def ruta_config():
+    if os.environ.get("TRUCO_CONFIG"):
+        return os.environ["TRUCO_CONFIG"]
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "truco", "config.json")
+
+
+def leer_config(ruta=None):
+    ruta = ruta or ruta_config()
+    try:
+        if os.path.getsize(ruta) > 64 * 1024:
+            return {}
+        with open(ruta, encoding="utf-8") as f:
+            datos = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(datos, dict):
+        return {}
+    cfg = {}
+    nombre = red.limpiar_nombre(datos.get("nombre"))
+    if nombre:
+        cfg["nombre"] = nombre
+    ultima = datos.get("ultima_direccion")
+    if isinstance(ultima, str) and len(ultima) <= 260:
+        cfg["ultima_direccion"] = red.limpiar_texto(ultima, 260)
+    return cfg
+
+
+def guardar_config(cfg, ruta=None):
+    ruta = ruta or ruta_config()
+    try:
+        os.makedirs(os.path.dirname(ruta), exist_ok=True)
+        with open(ruta + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=1)
+        os.replace(ruta + ".tmp", ruta)
+        return True
+    except OSError:
+        return False
+
+
+# ==========================================
+# PANTALLAS DEL MENÚ (mismo paño y barras que la mesa)
+# ==========================================
+FG_TENUE = "\033[38;5;245m"
+MENU = (
+    ("cpu", "Jugar contra la CPU", True),
+    ("hostear", "Hostear una sala", True),
+    ("unirse", "Unirse a una sala", True),
+    ("servidor", "Buscar un servidor", False),    # etapa del servidor dedicado
+)
+
+
+def _caja_carta(motor, carta, cols, filas, fila, col, imagenes):
+    """Líneas de una carta en (fila, col) del frame; en kitty/sixel la imagen va aparte."""
+    if motor is None or motor.modo == "ascii":
+        return carta_texto(carta, cols, filas)
+    if motor.modo == "bloques":
+        return motor.lineas_bloques(carta, cols, filas, COLOR_PALO[carta.palo])
+    seq = motor.imagen(carta, cols, filas)
+    if seq:
+        imagenes.append((fila, col, seq))
+    return [" " * cols] * filas
+
+
+def armar_pantalla(cols, filas, titulo, cuerpo, pie, motor=None, cartas=True):
+    """(líneas, imágenes) de una pantalla del menú: barra de título, el `cuerpo` (líneas
+    con ANSI) centrado sobre el paño y, si entran, el ancho de espadas y el de bastos."""
+    ancho = max(24, min(cols, ANCHO_MAX))
+    interior = max(3, filas - 2)
+    # en una terminal muy angosta, las líneas que no entran pierden el color y se recortan
+    cuerpo = [l if ancho_visible(l) <= ancho else recortar(quitar_ansi(l).strip(), ancho)
+              for l in list(cuerpo)[:interior]]
+    ancho_cuerpo = max([ancho_visible(l) for l in cuerpo] + [0])
+    x0 = max(0, (ancho - ancho_cuerpo) // 2)
+    y0 = max(0, (interior - len(cuerpo)) // 2)
+    piezas = [[] for _ in range(interior)]
+    for i, linea in enumerate(cuerpo):
+        piezas[y0 + i].append((x0, linea))
+    imagenes = []
+    hueco = x0
+    if cartas:
+        for w in (16, 14, 12, 10, 8):
+            r = _filas_para(motor, w)
+            if hueco >= w + 4 and interior >= r + 2:
+                yc = (interior - r) // 2
+                for carta, xc in ((Carta(1, "Espadas"), (hueco - w) // 2),
+                                  (Carta(1, "Bastos"), ancho - hueco + (hueco - w + 1) // 2)):
+                    caja = _caja_carta(motor, carta, w, r, 1 + yc, xc, imagenes)
+                    for k, linea in enumerate(caja):
+                        piezas[yc + k].append((xc, linea))
+                break
+    lineas = [_fila(recortar(f" TRUCO ARGENTINO │ {titulo} ", ancho), BG_HEADER, ancho, "centro",
+                    FG_GOLD + BOLD)]
+    lineas += [_componer(ancho, p) for p in piezas]
+    lineas.append(_fila(" " + recortar(pie, ancho - 2), BG_HEADER, ancho, "izq", FG_CYAN + BOLD))
+    return lineas, imagenes
+
+
+class Pantalla:
+    """Dibuja las pantallas del menú con el mismo cuidado que la mesa (imágenes, cambios de
+    tamaño, centrado)."""
+
+    def __init__(self, terminal, motor=None):
+        self.t = terminal
+        self.motor = motor
+        self._previo = None
+
+    def dibujar(self, titulo, cuerpo, pie, cartas=True):
+        cols, filas = self.t.tamano()
+        modo = self.motor.modo if self.motor else "ascii"
+        actual = (cols, filas, modo)
+        if self.motor and self._previo is not None and actual != self._previo:
+            self.motor.kitty_olvidar()
+        lineas, imagenes = armar_pantalla(cols, filas, titulo, cuerpo, pie, self.motor, cartas)
+        antes = "\033[2J" if actual != self._previo else ""
+        if self.motor:
+            antes += self.motor.antes_de_dibujar()
+        self._previo = actual
+        mx = max(0, (cols - ancho_visible(lineas[0])) // 2)
+        if mx:
+            lineas = [f"\033[{mx}C" + l for l in lineas]
+        despues = "".join(f"\033[{f + 1};{c + 1 + mx}H{seq}" for f, c, seq in imagenes)
+        self.t.mostrar(lineas, antes, despues)
+
+
+def _opcion(texto, ancho, elegida=False, activa=True, nota=""):
+    if elegida:
+        return BG_ORO_BARRA + FG_TINTA + BOLD + rellenar(" ▶ " + texto, ancho) + RESET
+    color = FG_WHITE + BOLD if activa else FG_TENUE
+    fin = (FG_GOLD + nota + RESET) if nota else ""
+    return color + rellenar("   " + texto, ancho - ancho_visible(nota)) + RESET + fin
+
+
+def _opcion_sala(sala, ancho, elegida):
+    dire = f"{sala['ip']}:{sala['puerto']} "
+    if elegida:
+        return BG_ORO_BARRA + FG_TINTA + BOLD + rellenar(" ▶ " + sala["nombre"], ancho - len(dire)) + dire + RESET
+    return FG_WHITE + BOLD + rellenar("   " + sala["nombre"], ancho - len(dire)) + RESET + FG_TENUE + dire + RESET
+
+
+def _centrado(texto, ancho, color=FG_WHITE):
+    return color + rellenar(recortar(texto, ancho), ancho, "centro") + RESET
+
+
+def cuerpo_menu(elegido, nombre, aviso="", ancho=46):
+    cuerpo = [_centrado("Elegí cómo jugar", ancho, FG_GOLD + BOLD), ""]
+    for i, (clave, texto, activa) in enumerate(MENU):
+        nota = "" if activa else "próximamente "
+        cuerpo.append(_opcion(f"{i + 1}  {texto}", ancho, i == elegido, activa, nota))
+    cuerpo += ["", _centrado(f"Jugás como: {nombre}" if nombre else "Todavía sin nombre", ancho, FG_CYAN + BOLD)]
+    cuerpo.append(_centrado("[N] cambiar nombre", ancho, FG_TENUE))
+    cuerpo += ["", _centrado(aviso, ancho, FG_GOLD + BOLD) if aviso else ""]
+    return cuerpo
+
+
+def menu_inicial(pantalla, cfg, aviso=""):
+    """El menú inicial. Devuelve "cpu", "hostear", "unirse" o None (salir)."""
+    elegido = 0
+    pie = "↑↓ elegir   Enter aceptar   1-3 directo   N nombre   Q salir"
+    while True:
+        pantalla.dibujar("MENÚ", cuerpo_menu(elegido, cfg.get("nombre", ""), aviso), pie)
+        tecla = pantalla.t.leer_tecla(flechas=True)
+        activas = [i for i, (_, _, a) in enumerate(MENU) if a]
+        if tecla in (ARRIBA, ABAJO):
+            paso = -1 if tecla == ARRIBA else 1
+            elegido = activas[(activas.index(elegido) + paso) % len(activas)]
+        elif tecla in ("1", "2", "3", "4") or tecla == "\n":
+            i = elegido if tecla == "\n" else int(tecla) - 1
+            clave, texto, activa = MENU[i]
+            if activa:
+                return clave
+            aviso = "Llega con el servidor dedicado (próxima etapa)."
+        elif tecla == "N":
+            nombre = pedir_nombre(pantalla, cfg, forzar=True)
+            if nombre:
+                aviso = f"Listo, ahora sos {nombre}."
+        elif tecla in ("Q", ESC):
+            return None
+
+
+def pedir_texto(pantalla, titulo, pregunta, ayuda, inicial="", maximo=red.MAX_NOMBRE,
+                limpiar=red.limpiar_nombre, error_vacio="Escribí algo."):
+    """Una línea de texto (nombre o dirección). Devuelve el texto limpio o None (Esc)."""
+    texto = inicial
+    error = ""
+    ancho = 46
+    while True:
+        caja = rellenar(" " + texto + FG_GOLD + "▏" + RESET + FG_TINTA, ancho - 2)
+        cuerpo = [_centrado(pregunta, ancho, FG_GOLD + BOLD), _centrado(ayuda, ancho, FG_TENUE), "",
+                  FG_MARCO + "╭" + "─" * (ancho - 2) + "╮" + RESET,
+                  FG_MARCO + "│" + RESET + BG_CARD + FG_TINTA + BOLD + caja + RESET + FG_MARCO + "│" + RESET,
+                  FG_MARCO + "╰" + "─" * (ancho - 2) + "╯" + RESET, "",
+                  _centrado(error, ancho, FG_RED + BOLD) if error else ""]
+        pantalla.dibujar(titulo, cuerpo, "Enter aceptar   Esc volver", cartas=True)
+        tecla = pantalla.t.leer_tecla(flechas=True, crudo=True)
+        if tecla == ESC:
+            return None
+        if tecla in (REDIBUJAR, SIN_TECLA, ARRIBA, ABAJO, ""):
+            continue
+        for ch in red._ESCAPES.sub("", tecla):      # texto pegado: sin secuencias de escape
+            if ch == "\n":
+                limpio = limpiar(texto)
+                if limpio:
+                    return limpio
+                error = error_vacio
+                break
+            if ch in ("\x7f", "\x08"):
+                texto = texto[:-1]
+            elif ch == "\x15":          # Ctrl+U: borrar todo
+                texto = ""
+            elif ch.isprintable() and len(texto) < maximo:
+                texto += ch
+                error = ""
+
+
+def pedir_nombre(pantalla, cfg, forzar=False):
+    """El nombre del jugador: se pide una vez y queda guardado en la configuración."""
+    if cfg.get("nombre") and not forzar:
+        return cfg["nombre"]
+    nombre = pedir_texto(pantalla, "TU NOMBRE", "¿Cómo te llamás?",
+                         f"Tu rival lo ve en la mesa. Hasta {red.MAX_NOMBRE} letras.",
+                         cfg.get("nombre", ""))
+    if nombre:
+        cfg["nombre"] = nombre
+        guardar_config(cfg)
+    return nombre
+
+
+def _configurar_log_servidor():
+    """El servidor embebido escribe en ~/.cache/truco/servidor.log (nunca en la pantalla)."""
+    import logging
+    lg = logging.getLogger("truco.servidor")
+    lg.propagate = False
+    if lg.handlers:
+        return
+    try:
+        os.makedirs(CARPETA_CACHE, exist_ok=True)
+        h = logging.FileHandler(os.path.join(CARPETA_CACHE, "servidor.log"), encoding="utf-8")
+        h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        lg.addHandler(h)
+        lg.setLevel(logging.INFO)
+    except OSError:
+        lg.addHandler(logging.NullHandler())
+
+
+def _resumen(motivo, puntos, rival):
+    pj, pc = puntos
+    if motivo == "fin":
+        if pj > pc:
+            return f"Última partida: le ganaste {pj} a {pc} a {rival}."
+        return f"Última partida: {rival} ganó {pc} a {pj}."
+    if motivo == "se_fue":
+        return f"{rival} se fue de la partida ({pj} a {pc})."
+    if motivo == "perdida":
+        return f"Se cortó la conexión con {rival} ({pj} a {pc})."
+    return "Saliste de la partida."
+
+
+def esperar_rival(pantalla, servidor, cliente, nombre, puerto):
+    """Pantalla de sala abierta hasta que entra el rival. Devuelve su nombre o None (Esc)."""
+    ips = red.ips_locales()
+    ip = ips[0] if ips else "(sin red)"
+    inicio = time.monotonic()
+    ayuda_pedida = False
+    firewall = None
+    dibujado = None
+    while True:
+        while True:
+            m = cliente.recibir()
+            if m is None:
+                break
+            if m["t"] == "sala" and m["estado"] == "lista":
+                return m["rival"] or "Rival"
+            if m["t"] == "_red" and m["estado"] == "perdida":
+                raise red.ErrorConexion("cerrada")
+        sin_nadie = time.monotonic() - inicio > 20 and servidor.servidor.conexiones_vistas <= 1
+        ver_ayuda = ayuda_pedida or sin_nadie
+        if ver_ayuda and firewall is None:
+            firewall = red.ayuda_firewall(puerto)
+        ancho = 60
+        cuerpo = [_centrado(f"Sala de {nombre} abierta: esperando rival…", ancho, FG_GOLD + BOLD), "",
+                  _centrado(f"Tu IP en la red:  {ip}", ancho, FG_WHITE + BOLD),
+                  _centrado(f"Puerto:  {puerto}", ancho, FG_WHITE + BOLD)]
+        if len(ips) > 1:
+            cuerpo.append(_centrado("Otras: " + ", ".join(ips[1:4]), ancho, FG_TENUE))
+        cuerpo += ["", _centrado("En la otra PC: «Unirse a una sala» y elegí tu nombre,", ancho),
+                   _centrado(f"o escribí {ip}:{puerto}", ancho)]
+        if ver_ayuda:
+            cuerpo += ["", _centrado("¿No te encuentra? Puede ser el firewall de esta PC:", ancho,
+                                     FG_GOLD + BOLD)]
+            cuerpo += [_centrado(l, ancho, FG_CYAN) for l in firewall]
+        pie = "[F] ayuda del firewall   Esc cancelar"
+        clave = (ver_ayuda, pantalla.t.tamano())
+        if clave != dibujado:
+            pantalla.dibujar("SALA ABIERTA", cuerpo, pie, cartas=not ver_ayuda)
+            dibujado = clave
+        tecla = pantalla.t.leer_tecla(espera=1.0, flechas=True)
+        if tecla in (ESC, "Q"):
+            return None
+        if tecla == "F":
+            ayuda_pedida = not ayuda_pedida
+        elif tecla == REDIBUJAR:
+            dibujado = None
+
+
+def hostear(terminal, pantalla, cfg, args, voces=None, motor=None, efectos=None):
+    """Abre la sala (servidor embebido), entra como un cliente más y juega. Devuelve un
+    texto para el menú."""
+    import truco_servidor
+    nombre = args.nombre or pedir_nombre(pantalla, cfg)
+    if not nombre:
+        return ""
+    _configurar_log_servidor()
+    rng = random.Random(args.semilla) if args.semilla is not None else None
+    servidor = None
+    for puerto in range(args.puerto, min(args.puerto + 10, 65536)):
+        s = truco_servidor.ServidorEnHilo(host=args.escuchar, puerto=puerto, sala_unica=True,
+                                          meta=args.meta, rng=rng, anunciar=True)
+        try:
+            s.iniciar()
+        except OSError:
+            continue
+        servidor = s
+        break
+    if servidor is None:
+        return f"No se pudo abrir la sala en el puerto {args.puerto} (¿hay otra abierta?)."
+    cliente = None
+    try:
+        local = "127.0.0.1" if args.escuchar in ("", "0.0.0.0") else args.escuchar
+        cliente = red.ClienteRed(local, servidor.puerto, nombre, crear=True,
+                                 al_llegar=terminal.despertar)
+        cliente.conectar()
+        rival = esperar_rival(pantalla, servidor, cliente, nombre, servidor.puerto)
+        if rival is None:
+            return "Cerraste la sala."
+        motivo, puntos = PartidaRed(terminal, cliente, rival, voces, motor, efectos).jugar()
+        return _resumen(motivo, puntos, rival)
+    except red.ErrorConexion as e:
+        return red.texto_error(e.codigo)
+    finally:
+        if cliente is not None:
+            cliente.cerrar(chau=True)
+        servidor.detener()
+
+
+class Buscador:
+    """Busca salas en la red local cada tanto, en un hilo (la pantalla no se traba)."""
+
+    def __init__(self, al_cambiar, intervalo=2.0, buscar=None):
+        self.al_cambiar = al_cambiar
+        self.intervalo = intervalo
+        self.buscar = buscar or red.buscar_salas
+        self.salas = []
+        self.vueltas = 0
+        self._parar = threading.Event()
+        self._ya = threading.Event()
+        self._hilo = None
+
+    def iniciar(self):
+        self._hilo = threading.Thread(target=self._bucle, name="truco-buscar", daemon=True)
+        self._hilo.start()
+
+    def otra_vez(self):
+        self._ya.set()
+
+    def _bucle(self):
+        while not self._parar.is_set():
+            try:
+                salas = self.buscar(espera=0.8)
+            except OSError:
+                salas = []
+            self.vueltas += 1
+            if salas != self.salas or self.vueltas == 1:
+                self.salas = salas
+                self.al_cambiar()
+            self._ya.wait(self.intervalo)
+            self._ya.clear()
+
+    def detener(self):
+        self._parar.set()
+        self._ya.set()
+        if self._hilo is not None:
+            self._hilo.join(2.0)
+
+
+def conectar_y_jugar(terminal, pantalla, cfg, nombre, host, puerto, sala=None, voces=None,
+                     motor=None, efectos=None):
+    """Entra a la sala de `host:puerto` y juega. Devuelve (texto para el menú, jugó)."""
+    pantalla.dibujar("UNIRSE", [_centrado(f"Conectando con {host}:{puerto}…", 50, FG_GOLD + BOLD)],
+                     "Ctrl+C salir", cartas=False)
+    cliente = red.ClienteRed(host, puerto, nombre, sala=sala, al_llegar=terminal.despertar)
+    try:
+        cliente.conectar(espera=6.0)
+    except red.ErrorConexion as e:
+        return red.texto_error(e.codigo), False
+    try:
+        cfg["ultima_direccion"] = f"{host}:{puerto}"
+        guardar_config(cfg)
+        rival = None
+        fin = time.monotonic() + 15
+        while rival is None and time.monotonic() < fin:
+            m = cliente.recibir(0.2)
+            if m and m["t"] == "sala" and m["estado"] == "lista":
+                rival = m["rival"] or "Rival"
+            elif m and m["t"] == "_red" and m["estado"] == "perdida":
+                return red.texto_error("cerrada"), False
+        if rival is None:
+            return "La sala no arrancó la partida.", False
+        motivo, puntos = PartidaRed(terminal, cliente, rival, voces, motor, efectos).jugar()
+        return _resumen(motivo, puntos, rival), True
+    finally:
+        cliente.cerrar(chau=True)
+
+
+def unirse(terminal, pantalla, cfg, args, destino=None, voces=None, motor=None, efectos=None):
+    """Lista las salas de la red local (o usa `destino`) y entra a la elegida."""
+    nombre = args.nombre or pedir_nombre(pantalla, cfg)
+    if not nombre:
+        return ""
+    jugar = dict(voces=voces, motor=motor, efectos=efectos)
+    if destino:
+        try:
+            host, puerto = red.separar_direccion(destino, red.PUERTO)
+        except red.ErrorConexion as e:
+            return red.texto_error(e.codigo)
+        return conectar_y_jugar(terminal, pantalla, cfg, nombre, host, puerto, **jugar)[0]
+    buscador = Buscador(terminal.despertar)
+    buscador.iniciar()
+    elegido = 0
+    aviso = ""
+    ancho = 56
+    try:
+        while True:
+            salas = list(buscador.salas)
+            elegido = min(elegido, max(0, len(salas) - 1))
+            cuerpo = [_centrado("Salas en la red local", ancho, FG_GOLD + BOLD), ""]
+            if salas:
+                for i, s in enumerate(salas):
+                    cuerpo.append(_opcion_sala(s, ancho, i == elegido))
+            elif buscador.vueltas == 0:
+                cuerpo.append(_centrado("Buscando…", ancho, FG_TENUE))
+            else:
+                cuerpo += [_centrado("Todavía no hay ninguna sala.", ancho),
+                           _centrado("¿La otra PC ya eligió «Hostear una sala»?", ancho, FG_TENUE),
+                           _centrado("Si no aparece, escribí su IP con [I].", ancho, FG_TENUE)]
+            cuerpo += ["", _centrado("[I] o un número: escribir IP:puerto a mano", ancho, FG_CYAN + BOLD)]
+            if aviso:
+                cuerpo += ["", _centrado(aviso, ancho, FG_RED + BOLD)]
+            pantalla.dibujar("UNIRSE", cuerpo, "↑↓ elegir   Enter unirse   I IP a mano   R buscar   Esc volver")
+            tecla = terminal.leer_tecla(flechas=True)
+            if tecla in (ESC, "Q"):
+                return ""
+            if tecla in (ARRIBA, ABAJO) and salas:
+                elegido = (elegido + (-1 if tecla == ARRIBA else 1)) % len(salas)
+            elif tecla == "R":
+                buscador.otra_vez()
+            elif tecla == "\n" and salas:
+                s = salas[elegido]
+                aviso, jugo = conectar_y_jugar(terminal, pantalla, cfg, nombre, s["ip"], s["puerto"],
+                                               s["sala"], **jugar)
+                if jugo:
+                    return aviso
+            elif tecla == "I" or (len(tecla) == 1 and tecla.isdigit()):
+                # [I], o directamente el primer número de la IP
+                inicial = tecla if tecla.isdigit() else cfg.get("ultima_direccion", "")
+                texto = pedir_texto(pantalla, "UNIRSE", "IP del que hostea",
+                                    f"Ejemplo: 192.168.1.20 o 192.168.1.20:{red.PUERTO}",
+                                    inicial, maximo=60, limpiar=lambda x: red.limpiar_texto(x, 60))
+                if not texto:
+                    continue
+                try:
+                    host, puerto = red.separar_direccion(texto, red.PUERTO)
+                except red.ErrorConexion as e:
+                    aviso = red.texto_error(e.codigo)
+                    continue
+                aviso, jugo = conectar_y_jugar(terminal, pantalla, cfg, nombre, host, puerto, **jugar)
+                if jugo:
+                    return aviso
+    finally:
+        buscador.detener()
+
+
+def correr_menu(terminal, motor, voces, efectos, args, cfg, inicial=None):
+    """El menú y lo que se elija en él, hasta salir. `inicial` saltea el menú la 1ª vez."""
+    pantalla = Pantalla(terminal, motor)
+    aviso = ""
+    while True:
+        eleccion, inicial = (inicial or menu_inicial(pantalla, cfg, aviso)), None
+        aviso = ""
+        pantalla = Pantalla(terminal, motor)        # otra pantalla: se limpia todo
+        if eleccion is None:
+            return
+        if eleccion == "cpu":
+            rng = random.Random(args.semilla) if args.semilla is not None else random
+            p = jugar_truco(terminal, rng=rng, voces=voces, motor=motor, meta=args.meta,
+                            efectos=efectos)
+            aviso = _resumen("fin", (p.puntos["J"], p.puntos["C"]), "la CPU")
+        elif eleccion == "hostear":
+            aviso = hostear(terminal, pantalla, cfg, args, voces, motor, efectos)
+        elif eleccion == "unirse":
+            destino, args.unirse = args.unirse, None
+            aviso = unirse(terminal, pantalla, cfg, args, destino, voces, motor, efectos)
+        pantalla = Pantalla(terminal, motor)
 
 
 def mostrar_resultado(partida, salida=sys.stdout):
@@ -1973,7 +2793,8 @@ def main(argv=None):
     _configurar_utf8()
     import argparse
     ap = argparse.ArgumentParser(
-        description="Truco argentino 1 vs CPU en la terminal.",
+        description="Truco argentino en la terminal: contra la CPU o en red. Sin opciones, "
+                    "abre el menú.",
         epilog="Teclas: 1-3 jugar, E envido, R real envido, F falta envido, T truco/retruco/"
                "vale cuatro, S quiero, N no quiero, M mazo. La falta envido vale lo que le "
                "falta al que va ganando el partido para llegar a la meta. "
@@ -2001,13 +2822,37 @@ def main(argv=None):
                     help="a cuántos puntos es el partido (por defecto 30: 15 malas y 15 buenas)")
     # prueba y capturas: empezar con un tanteador dado, "VOS,CPU"
     ap.add_argument("--puntos", default="0,0", help=argparse.SUPPRESS)
+    red_args = ap.add_argument_group("menú y red (sin estas opciones se abre el menú)")
+    modo = red_args.add_mutually_exclusive_group()
+    modo.add_argument("--cpu", action="store_true", help="jugar contra la CPU sin pasar por el menú")
+    modo.add_argument("--crear-sala", action="store_true",
+                      help="hostear una sala en la red local sin pasar por el menú")
+    modo.add_argument("--unirse", nargs="?", const="", metavar="IP[:PUERTO]",
+                      help="unirse a una sala: con IP, directo; sin IP, la lista de la red local")
+    red_args.add_argument("--nombre", help="tu nombre en la mesa (queda guardado)")
+    red_args.add_argument("--puerto", type=int, default=red.PUERTO,
+                          help=f"puerto de la sala al hostear (por defecto {red.PUERTO})")
+    red_args.add_argument("--escuchar", default="0.0.0.0", metavar="IP",
+                          help="al hostear, escuchar solo en esta IP (por defecto todas)")
     args = ap.parse_args(argv)
+    if not 1 <= args.puerto <= 65535:
+        ap.error("--puerto va de 1 a 65535")
     try:
         puntos = tuple(int(x) for x in args.puntos.split(","))
     except ValueError:
         puntos = ()
     if len(puntos) != 2 or not all(0 <= p < args.meta for p in puntos):
         ap.error(f"--puntos espera VOS,CPU con valores de 0 a {args.meta - 1}")
+    cfg = leer_config()
+    if args.nombre is not None:
+        args.nombre = red.limpiar_nombre(args.nombre)
+        if not args.nombre:
+            ap.error("--nombre: el nombre quedó vacío")
+        cfg["nombre"] = args.nombre
+        guardar_config(cfg)
+    # --semilla y --puntos son de la partida contra la CPU (como antes del menú)
+    elegido = ("hostear" if args.crear_sala else "unirse" if args.unirse is not None
+               else "cpu" if (args.cpu or args.semilla is not None or puntos != (0, 0)) else None)
     reproductor = args.reproductor or "auto"
     if args.probar_voces:
         voces = Voces(reproductor=reproductor, registrar_todo=True)
@@ -2027,9 +2872,13 @@ def main(argv=None):
         try:
             with terminal:
                 motor = crear_motor(terminal, args.cartas)
-                rng = random.Random(args.semilla) if args.semilla is not None else random
-                partida = jugar_truco(terminal, rng=rng, voces=voces, motor=motor,
-                                      meta=args.meta, puntos=puntos, efectos=efectos)
+                if elegido == "cpu" or (elegido is None and not terminal.interactiva):
+                    # directo contra la CPU (sin terminal no hay menú: como siempre)
+                    rng = random.Random(args.semilla) if args.semilla is not None else random
+                    partida = jugar_truco(terminal, rng=rng, voces=voces, motor=motor,
+                                          meta=args.meta, puntos=puntos, efectos=efectos)
+                else:
+                    correr_menu(terminal, motor, voces, efectos, args, cfg, elegido)
         except KeyboardInterrupt:
             voces.callar()
             efectos.callar()

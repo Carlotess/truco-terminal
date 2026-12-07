@@ -1,0 +1,512 @@
+"""Menú, teclado con tiempo, nombres en la mesa y la partida en red vista desde la pantalla."""
+import argparse
+import io
+import json
+import os
+import random
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from unittest import mock
+
+RAIZ = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, RAIZ)
+
+import truco  # noqa: E402
+import truco_red as red  # noqa: E402
+import truco_servidor as srv  # noqa: E402
+from truco import quitar_ansi  # noqa: E402
+
+
+class TerminalBot:
+    """Terminal sin TTY que contesta las teclas mirando el pie de la última pantalla."""
+
+    interactiva = False
+
+    def __init__(self, elegir=None, teclas=None):
+        self.frames = []
+        self.elegir = elegir
+        self.teclas = list(teclas or [])
+        self.despertares = 0
+        self.entrada = io.StringIO()
+        self.salida = io.StringIO()
+
+    def tamano(self):
+        return (100, 40)
+
+    def celda(self):
+        return None
+
+    def mostrar(self, lineas, antes="", despues=""):
+        self.frames.append([quitar_ansi(l) for l in lineas])
+
+    def despertar(self):
+        self.despertares += 1
+
+    def pie(self):
+        return self.frames[-1][-1] if self.frames else ""
+
+    def texto(self):
+        return "\n".join("\n".join(f) for f in self.frames)
+
+    def leer_tecla(self, espera=None, flechas=False, crudo=False):
+        if self.teclas:
+            return self.teclas.pop(0)
+        if espera is not None:
+            time.sleep(min(espera, 0.01))
+            return truco.SIN_TECLA
+        if self.elegir is None:
+            raise truco.FinEntrada()
+        return self.elegir(self.pie())
+
+
+def jugador_pie(pie):
+    """Elige como lo haría alguien mirando el pie: quiere, juega la primera, sigue."""
+    if "[S] Quiero" in pie:
+        return "S"
+    if "Jugar" in pie:
+        return "1"
+    return "\n"
+
+
+def bot_cliente(c, parar, eleccion=None, rng=None, chau_en=None):
+    """El otro jugador: acciones legales al azar, en un hilo. chau_en: se va en esa jugada."""
+    rng = rng or random.Random(5)
+    jugadas = 0
+    while not parar.is_set():
+        m = c.recibir(0.05)
+        if m is None:
+            continue
+        if m["t"] == "_red" and m["estado"] == "perdida":
+            return
+        if m["t"] != "estado":
+            continue
+        v = m["vista"]
+        if v["partida_terminada"]:
+            return
+        if v["terminada"]:
+            c.enviar({"t": "listo"})
+        elif v["quien_actua"] == "J":
+            jugadas += 1
+            if chau_en is not None and jugadas >= chau_en:
+                c.cerrar(chau=True)
+                return
+            a = eleccion(v) if eleccion else rng.choice(v["acciones"])
+            c.enviar({"t": "accion", "seq": v["seq"], "a": a})
+
+
+def args_red(**k):
+    d = dict(nombre="Ana", puerto=0, escuchar="127.0.0.1", meta=15, semilla=3, unirse=None)
+    d.update(k)
+    return argparse.Namespace(**d)
+
+
+class TestTeclado(unittest.TestCase):
+    def test_sin_tty_la_espera_no_bloquea(self):
+        t = truco.Terminal(io.StringIO("1\n"), io.StringIO())
+        t0 = time.monotonic()
+        self.assertEqual(t.leer_tecla(espera=2.0), truco.SIN_TECLA)
+        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertEqual(t.leer_tecla(), "1")
+        t = truco.Terminal(io.StringIO("Carlos\n"), io.StringIO())
+        self.assertEqual(t.leer_tecla(crudo=True), "Carlos\n")
+
+    @unittest.skipIf(os.name == "nt", "pty de Linux")
+    def test_pty_flechas_crudo_y_espera(self):
+        import tty
+        maestro, esclavo = os.openpty()
+        tty.setcbreak(esclavo)              # como Terminal.__enter__
+        try:
+            entrada = os.fdopen(esclavo, "r", closefd=False)
+            t = truco.Terminal(entrada, io.StringIO())
+            t.interactiva = True
+            self.assertEqual(t.leer_tecla(espera=0.05), truco.SIN_TECLA)
+            for enviado, kw, esperado in ((b"\x1b[A", {"flechas": True}, truco.ARRIBA),
+                                          (b"\x1b[B", {"flechas": True}, truco.ABAJO),
+                                          (b"\x1b", {"flechas": True}, truco.ESC),
+                                          (b"\x1b[A", {}, ""),
+                                          (b"a", {}, "A"),
+                                          (b"\xc3\xb1o", {"crudo": True}, "ño"),
+                                          (b"\r", {"crudo": True}, "\n")):
+                os.write(maestro, enviado)
+                time.sleep(0.02)
+                self.assertEqual(t.leer_tecla(espera=1.0, **kw), esperado, enviado)
+        finally:
+            os.close(maestro)
+            os.close(esclavo)
+
+    def test_windows_flechas_crudo_y_espera(self):
+        cola = []
+        msvcrt = types.SimpleNamespace(kbhit=lambda: bool(cola), getwch=lambda: cola.pop(0))
+        t = truco.Terminal(io.StringIO(), io.StringIO())
+        t.interactiva = True
+        t.tamano = lambda: (84, 45)
+        with mock.patch.dict(sys.modules, {"msvcrt": msvcrt}), mock.patch.object(truco.os, "name", "nt"):
+            cola[:] = ["\xe0", "H"]
+            self.assertEqual(t.leer_tecla(flechas=True), truco.ARRIBA)
+            cola[:] = ["\xe0", "P"]
+            self.assertEqual(t.leer_tecla(flechas=True), truco.ABAJO)
+            cola[:] = ["\x1b"]
+            self.assertEqual(t.leer_tecla(flechas=True), truco.ESC)
+            cola[:] = ["\x1b", "[", "A"]
+            self.assertEqual(t.leer_tecla(flechas=True), truco.ARRIBA)
+            cola[:] = ["a"]
+            self.assertEqual(t.leer_tecla(crudo=True), "a")
+            t0 = time.monotonic()
+            self.assertEqual(t.leer_tecla(espera=0.1), truco.SIN_TECLA)
+            self.assertLess(time.monotonic() - t0, 0.5)
+            threading.Timer(0.05, t.despertar).start()
+            self.assertEqual(t.leer_tecla(espera=2.0), truco.REDIBUJAR)
+
+
+class TerminalPausa(TerminalBot):
+    interactiva = True
+
+
+class TestPausaConTiempo(unittest.TestCase):
+    def test_sigue_sola(self):
+        t = TerminalPausa()
+        ui = truco.Interfaz(t, truco.Estado())
+        t0 = time.monotonic()
+        ui.pausa(0.3, "seguimos en {s} s")
+        self.assertGreaterEqual(time.monotonic() - t0, 0.29)
+        self.assertIn("seguimos en 1 s", t.pie())
+
+    def test_una_tecla_la_corta_y_la_red_no(self):
+        t = TerminalPausa(teclas=[truco.REDIBUJAR, "\n"])
+        ui = truco.Interfaz(t, truco.Estado())
+        llamadas = []
+        ui.al_despertar = lambda: llamadas.append(1) or True
+        t0 = time.monotonic()
+        ui.pausa(5, "{s}")
+        self.assertLess(time.monotonic() - t0, 1)
+        self.assertEqual(llamadas, [1])          # lo de la red se guarda para después
+
+    def test_sin_terminal_no_espera(self):
+        t = TerminalBot()
+        t0 = time.monotonic()
+        truco.Interfaz(t, truco.Estado()).pausa(5, "{s}")
+        self.assertLess(time.monotonic() - t0, 0.1)
+
+    def test_pedir_se_corta_si_llega_algo_urgente(self):
+        t = TerminalPausa(teclas=[truco.REDIBUJAR])
+        ui = truco.Interfaz(t, truco.Estado())
+        ui.al_despertar = lambda: True
+        with self.assertRaises(truco.Interrumpir):
+            ui.pedir("pie", {"1"})
+
+
+class TestNombreEnLaMesa(unittest.TestCase):
+    def estado(self, rival):
+        st = truco.Estado()
+        st.rival = rival
+        st.mano_cpu = [None] * 3
+        st.mano_jug = [truco.Carta(1, "Espadas")] * 3
+        st.rondas = ["C"]
+        st.mesa_cpu = [truco.Carta(3, "Oros"), None, None]
+        st.mesa_jug = [truco.Carta(4, "Copas"), None, None]
+        st.es_mano = False
+        return st
+
+    def test_tablero_con_el_nombre_del_rival(self):
+        for ancho, alto in ((96, 40), (70, 30), (96, truco.ALTO_MINIMO[1])):
+            r = truco.armar_tablero(self.estado("Ana"), "", ancho, alto)
+            texto = quitar_ansi("\n".join(r[0]))
+            self.assertIn("ANA", texto)
+            self.assertNotIn("CPU", texto, (ancho, alto))
+            for linea in r[0]:
+                self.assertLessEqual(truco.ancho_visible(linea), ancho)
+        texto = quitar_ansi("\n".join(truco.armar_tablero(self.estado("CPU"), "", 96, 40)[0]))
+        self.assertIn("MANO: CPU", texto)
+        self.assertIn("GANA CPU", texto)
+
+    def test_nombres_largos_no_desarman_la_mesa(self):
+        st = self.estado("Maximiliano Ex")
+        for ancho in (66, 80, 96):
+            r = truco.armar_tablero(st, "", ancho, 40)
+            for linea in r[0]:
+                self.assertLessEqual(truco.ancho_visible(linea), min(ancho, truco.ANCHO_MAX))
+
+    def test_textos_y_cartel(self):
+        e = truco.Evento("canto", "C", {"canto": "truco"}, "truco")
+        self.assertEqual(truco._texto_evento(e, "Ana"), "Ana: ¡Truco!")
+        self.assertEqual(truco._texto_evento(e), "CPU: ¡Truco!")
+        e = truco.Evento("carta", "C", {"carta": [1, "Oros"]})
+        self.assertEqual(truco._texto_evento(e, "Ana"), "Ana jugó Ancho de Oros.")
+        st = truco.Estado()
+        st.rival = "Ana"
+        v = dict(TestCartel.vista(), terminada=True, ganador="C")
+        truco._vista_de(st, v)
+        self.assertEqual(st.cartel, "ANA GANÓ LA MANO")
+        st.rival = "CPU"
+        truco._vista_de(st, v)
+        self.assertEqual(st.cartel, "LA CPU GANÓ LA MANO")
+
+    def test_aviso_de_red_en_la_barra(self):
+        st = self.estado("Ana")
+        st.mensaje = "Jugaste 4 de Copas."
+        st.aviso = "Ana se desconectó"
+        texto = quitar_ansi("\n".join(truco.armar_tablero(st, "pie", 96, 40)[0]))
+        self.assertIn("Ana se desconectó", texto)
+        self.assertIn("Jugaste 4 de Copas.", texto)
+
+
+class TestCartel(unittest.TestCase):
+    @staticmethod
+    def vista():
+        class Mudo(truco.Jugador):
+            pass
+        mesa = truco.Mesa({"J": Mudo(), "C": Mudo()}, rng=random.Random(2))
+        mesa.repartir()
+        return mesa.vista_para("J")
+
+
+class TestConfigYMenu(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.ruta = os.path.join(self.dir.name, "sub", "config.json")
+        self.env = mock.patch.dict(os.environ, {"TRUCO_CONFIG": self.ruta})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.dir.cleanup()
+
+    def test_ruta_de_config_en_windows_y_linux(self):
+        with mock.patch.dict(os.environ, {"APPDATA": r"C:\Users\x\AppData\Roaming"}), \
+                mock.patch.object(truco.os, "name", "nt"):
+            del os.environ["TRUCO_CONFIG"]
+            self.assertTrue(truco.ruta_config().startswith(r"C:\Users\x\AppData\Roaming"))
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/tmp/xdg"}):
+            os.environ.pop("TRUCO_CONFIG", None)
+            self.assertEqual(truco.ruta_config(), os.path.join("/tmp/xdg", "truco", "config.json"))
+
+    def test_config_ida_y_vuelta_y_archivo_malicioso(self):
+        self.assertEqual(truco.leer_config(), {})
+        self.assertTrue(truco.guardar_config({"nombre": "Ana", "ultima_direccion": "1.2.3.4:4747"}))
+        self.assertEqual(truco.leer_config(), {"nombre": "Ana", "ultima_direccion": "1.2.3.4:4747"})
+        with open(self.ruta, "w", encoding="utf-8") as f:
+            json.dump({"nombre": "\x1b]0;x\x07Ana\x1b[2J", "otra": [1]}, f)
+        self.assertEqual(truco.leer_config(), {"nombre": "Ana"})
+        with open(self.ruta, "w", encoding="utf-8") as f:
+            f.write("[no es un objeto")
+        self.assertEqual(truco.leer_config(), {})
+
+    def test_menu_con_flechas_numeros_y_salir(self):
+        cfg = {"nombre": "Ana"}
+        t = TerminalBot(teclas=[truco.ABAJO, truco.ABAJO, "\n"])
+        self.assertEqual(truco.menu_inicial(truco.Pantalla(t), cfg), "unirse")
+        t = TerminalBot(teclas=[truco.ARRIBA, "\n"])           # da la vuelta y saltea la 4
+        self.assertEqual(truco.menu_inicial(truco.Pantalla(t), cfg), "unirse")
+        t = TerminalBot(teclas=["2"])
+        self.assertEqual(truco.menu_inicial(truco.Pantalla(t), cfg), "hostear")
+        t = TerminalBot(teclas=["4", "Q"])
+        self.assertIsNone(truco.menu_inicial(truco.Pantalla(t), cfg))
+        texto = t.texto()
+        self.assertIn("Buscar un servidor", texto)
+        self.assertIn("próximamente", texto)
+        self.assertIn("Llega con el servidor dedicado", texto)
+        self.assertIn("Jugás como: Ana", texto)
+        for frase in ("Jugar contra la CPU", "Hostear una sala", "Unirse a una sala"):
+            self.assertIn(frase, texto)
+
+    def test_cambiar_nombre_se_guarda_limpio(self):
+        cfg = {}
+        t = TerminalBot(teclas=["N", "Car", "l\x1b]0;x\x07", "x\x7fos", "\n", "1"])
+        self.assertEqual(truco.menu_inicial(truco.Pantalla(t), cfg), "cpu")
+        self.assertEqual(cfg["nombre"], "Carlos")
+        self.assertEqual(truco.leer_config()["nombre"], "Carlos")
+        # vacío no vale; Esc vuelve sin cambiar
+        t = TerminalBot(teclas=["   \n", truco.ESC])
+        self.assertIsNone(truco.pedir_texto(truco.Pantalla(t), "T", "P", "A"))
+        self.assertIn("Escribí algo.", t.texto())
+
+    def test_pantallas_entran_en_la_terminal(self):
+        for cols, filas in ((100, 40), (66, 20), (40, 12)):
+            lineas, _ = truco.armar_pantalla(cols, filas, "MENÚ", truco.cuerpo_menu(1, "Ana", "x"), "pie")
+            self.assertEqual(len(lineas), max(5, filas))
+            for l in lineas:
+                self.assertLessEqual(truco.ancho_visible(l), max(24, min(cols, truco.ANCHO_MAX)))
+
+
+class TestOpciones(unittest.TestCase):
+    """Sin opciones se abre el menú; --cpu, --crear-sala y --unirse lo saltean."""
+
+    def correr(self, argv, interactiva=True):
+        llamadas = {}
+
+        class TerminalFalsa(truco.Terminal):
+            def __init__(self, entrada=None, salida=None):
+                super().__init__(io.StringIO(), io.StringIO())
+                self.interactiva = interactiva
+
+            def __enter__(self):
+                return self
+
+        def menu(terminal, motor, voces, efectos, args, cfg, inicial=None):
+            llamadas["menu"] = (inicial, args.unirse)
+
+        def cpu(*a, **k):
+            llamadas["cpu"] = k.get("rng")
+            return None
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"TRUCO_CONFIG": os.path.join(d, "c.json")}), \
+                mock.patch.object(truco, "Terminal", TerminalFalsa), \
+                mock.patch.object(truco, "correr_menu", menu), \
+                mock.patch.object(truco, "jugar_truco", cpu), \
+                mock.patch.object(truco, "abrir_salida_tty", return_value=None), \
+                mock.patch.object(truco, "crear_motor", return_value=None), \
+                mock.patch("sys.stdout", io.StringIO()):
+            truco.main(argv + ["--sin-voz", "--sin-efectos"])
+            llamadas["cfg"] = truco.leer_config()
+        return llamadas
+
+    def test_rutas(self):
+        self.assertEqual(self.correr([])["menu"], (None, None))
+        self.assertIn("cpu", self.correr([], interactiva=False))      # sin TTY: como antes
+        self.assertIn("cpu", self.correr(["--cpu"]))
+        self.assertIn("cpu", self.correr(["--semilla", "4"]))          # opciones de la CPU
+        self.assertEqual(self.correr(["--crear-sala"])["menu"], ("hostear", None))
+        self.assertEqual(self.correr(["--unirse"])["menu"], ("unirse", ""))
+        self.assertEqual(self.correr(["--unirse", "10.0.0.5:5000"])["menu"], ("unirse", "10.0.0.5:5000"))
+        r = self.correr(["--crear-sala", "--nombre", "\x1b[31mAna\x1b[0m"])
+        self.assertEqual(r["cfg"]["nombre"], "Ana")
+
+    def test_errores(self):
+        for argv in (["--cpu", "--crear-sala"], ["--puerto", "0"], ["--nombre", "\x1b[2J"]):
+            with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                self.correr(argv)
+
+
+class VocesFalsas:
+    activa = True
+    disponible = True
+
+    def __init__(self):
+        self.dichas = []
+
+    def decir(self, quien, clave):
+        self.dichas.append((quien, clave))
+
+
+class TestPartidaRedEnPantalla(unittest.TestCase):
+    """La partida en red jugada por la pantalla de verdad (Interfaz, JugadorLocal)."""
+
+    def setUp(self):
+        self.cache = tempfile.TemporaryDirectory()
+        self.p_cache = mock.patch.object(truco, "CARPETA_CACHE", self.cache.name)
+        self.p_cache.start()
+        self.p_cfg = mock.patch.dict(os.environ, {"TRUCO_CONFIG": os.path.join(self.cache.name, "c.json")})
+        self.p_cfg.start()
+        self.parar = threading.Event()
+
+    def tearDown(self):
+        self.parar.set()
+        self.p_cfg.stop()
+        self.p_cache.stop()
+        self.cache.cleanup()
+
+    def servidor(self, **k):
+        s = srv.ServidorEnHilo(host="127.0.0.1", puerto=0, sala_unica=True, pausa_mano=0.05,
+                               rng=random.Random(7), meta=15, **k)
+        s.iniciar()
+        self.addCleanup(s.detener)
+        return s
+
+    def test_hostear_y_jugar_hasta_el_final(self):
+        creados = []
+        original = srv.ServidorEnHilo
+
+        class Registrado(original):
+            def __init__(self, **k):
+                k["pausa_mano"] = 0.05
+                super().__init__(**k)
+                creados.append(self)
+
+        def invitado():
+            while not creados or not creados[-1].puerto:
+                time.sleep(0.01)
+            time.sleep(0.2)
+            c = red.ClienteRed("127.0.0.1", creados[-1].puerto, "Beto\x1b[31m")
+            c.conectar()
+            bot_cliente(c, self.parar)
+            c.cerrar(chau=False)
+
+        threading.Thread(target=invitado, daemon=True).start()
+        t = TerminalBot(jugador_pie)
+        voces = VocesFalsas()
+        with mock.patch.object(srv, "ServidorEnHilo", Registrado):
+            aviso = truco.hostear(t, truco.Pantalla(t), {}, args_red(), voces=voces)
+        texto = t.texto()
+        self.assertIn("Sala de Ana abierta", texto)
+        self.assertIn("BETO", texto)                         # el rival por su nombre
+        self.assertNotIn("CPU", texto)
+        self.assertIn("Fin del partido", texto)
+        self.assertRegex(aviso, r"^Última partida: ")
+        # cada uno oye lo suyo: el rival con la voz de la CPU ("C"), uno con la propia
+        quienes = {q for q, _ in voces.dichas}
+        self.assertLessEqual(quienes, {"J", "C"})
+        self.assertTrue(voces.dichas)
+        self.assertFalse(creados[-1].loop.is_running())       # la sala se cerró al terminar
+
+    def test_unirse_por_ip_y_el_rival_se_va(self):
+        s = self.servidor()
+        anfitrion = red.ClienteRed("127.0.0.1", s.puerto, "Ana", crear=True)
+        anfitrion.conectar()
+        hilo = threading.Thread(target=bot_cliente, args=(anfitrion, self.parar),
+                                kwargs={"chau_en": 2}, daemon=True)
+        hilo.start()
+        t = TerminalBot(jugador_pie)
+        aviso = truco.unirse(t, truco.Pantalla(t), {}, args_red(nombre="Beto"),
+                             destino=f"127.0.0.1:{s.puerto}")
+        self.assertEqual(aviso[:3], "Ana")
+        self.assertIn("se fue de la partida", aviso)
+        self.assertIn("ANA SE FUE", t.texto())
+        self.assertEqual(truco.leer_config().get("ultima_direccion"), f"127.0.0.1:{s.puerto}")
+
+    def test_ip_a_mano_empezando_por_un_numero(self):
+        s = self.servidor()
+        anfitrion = red.ClienteRed("127.0.0.1", s.puerto, "Ana", crear=True)
+        anfitrion.conectar()
+        threading.Thread(target=bot_cliente, args=(anfitrion, self.parar), kwargs={"chau_en": 1},
+                         daemon=True).start()
+        t = TerminalBot(jugador_pie, teclas=["1", f"27.0.0.1:{s.puerto}", "\n"])
+        with mock.patch.object(red, "buscar_salas", lambda espera=0.8: []):
+            aviso = truco.unirse(t, truco.Pantalla(t), {}, args_red(nombre="Beto"))
+        self.assertIn("Todavía no hay ninguna sala", t.texto())
+        self.assertIn("se fue", aviso)
+
+    def test_unirse_a_una_direccion_sin_sala(self):
+        t = TerminalBot(jugador_pie)
+        import socket
+        x = socket.socket()
+        x.bind(("127.0.0.1", 0))
+        puerto = x.getsockname()[1]
+        x.close()
+        aviso = truco.unirse(t, truco.Pantalla(t), {}, args_red(nombre="Beto"),
+                             destino=f"127.0.0.1:{puerto}")
+        self.assertEqual(aviso, red.texto_error("rechazada"))
+        self.assertEqual(truco.unirse(t, truco.Pantalla(t), {}, args_red(nombre="Beto"),
+                                      destino="no es una ip"), red.texto_error("direccion"))
+
+    def test_lista_de_salas_de_la_red(self):
+        s = self.servidor()
+        anfitrion = red.ClienteRed("127.0.0.1", s.puerto, "Ana", crear=True)
+        anfitrion.conectar()
+        threading.Thread(target=bot_cliente, args=(anfitrion, self.parar), kwargs={"chau_en": 1},
+                         daemon=True).start()
+        salas = [{"nombre": "Ana", "ip": "127.0.0.1", "puerto": s.puerto, "sala": anfitrion.sala}]
+        t = TerminalBot(jugador_pie, teclas=[truco.REDIBUJAR, "\n"])
+        with mock.patch.object(red, "buscar_salas", lambda espera=0.8: salas):
+            aviso = truco.unirse(t, truco.Pantalla(t), {}, args_red(nombre="Beto"))
+        self.assertIn("Salas en la red local", t.texto())
+        self.assertIn(f"127.0.0.1:{s.puerto}", t.texto())
+        self.assertIn("se fue", aviso)
+
+
+if __name__ == "__main__":
+    unittest.main()
