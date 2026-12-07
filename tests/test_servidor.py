@@ -624,6 +624,126 @@ class TestDedicadoYAnuncio(unittest.TestCase):
             sv.detener()
 
 
+class _RngManoFija:
+    """RNG determinista para repartir manos exactas en tests de red."""
+
+    def __init__(self, mano, cartas_j, cartas_c):
+        self.mano = mano
+        self.cartas_j = list(cartas_j)
+        self.cartas_c = list(cartas_c)
+
+    def choice(self, seq):
+        return self.mano
+
+    def shuffle(self, mazo):
+        elegidas = self.cartas_j + self.cartas_c
+        resto = [c for c in mazo if c not in elegidas]
+        mazo[:] = resto + list(reversed(self.cartas_c)) + list(reversed(self.cartas_j))
+
+
+class TestReglaDelCuatroEnRed(unittest.TestCase):
+    def _esperar_estado(self, c, espera=3.0):
+        fin = time.monotonic() + espera
+        while time.monotonic() < fin:
+            m = c.recibir(0.05)
+            if m and m["t"] == "estado":
+                return m
+        raise AssertionError("no llegó estado")
+
+    def _llegar_a_cuatro_en_tercera(self, ultima_b, meta=18, puntos_j=0, puntos_c=0):
+        from truco_motor import Carta, texto_evento
+
+        cartas_j = [Carta(5, "Copas"), Carta(3, "Espadas"), Carta(4, "Oros")]
+        cartas_c = [Carta(12, "Bastos"), Carta(6, "Copas"), ultima_b]
+        sv = servidor(rng=_RngManoFija("J", cartas_j, cartas_c), meta=meta)
+        self.addCleanup(sv.detener)
+        a = red.ClienteRed("127.0.0.1", sv.puerto, "Ana", crear=True)
+        a.conectar()
+        self.addCleanup(lambda: a.cerrar(chau=False))
+        b = red.ClienteRed("127.0.0.1", sv.puerto, "Beto")
+        b.conectar()
+        self.addCleanup(lambda: b.cerrar(chau=False))
+
+        ea, eb = self._esperar_estado(a), self._esperar_estado(b)
+        if puntos_j or puntos_c:
+            def fijar_puntos():
+                sala = next(iter(sv.servidor.salas.values()))
+                sala.mesa.partida.puntos["J"] = puntos_j
+                sala.mesa.partida.puntos["C"] = puntos_c
+            sv.llamar(fijar_puntos)
+
+        # R1: Ana 5C, Beto 12B (gana Beto); R2: Beto 6C, Ana 3E (gana Ana); R3: Ana 4O
+        for cliente, accion in ((a, "jugar:0"), (b, "jugar:0"),
+                                (b, "jugar:0"), (a, "jugar:0"),
+                                (a, "jugar:0")):
+            seq = ea["seq"]
+            cliente.enviar({"t": "accion", "seq": seq, "a": accion})
+            ea, eb = self._esperar_estado(a), self._esperar_estado(b)
+        return sv, a, b, ea, eb, texto_evento
+
+    def test_falta_del_cuatro_sincroniza_puntos_mensaje_y_continua_mano(self):
+        from truco_motor import Carta, Evento
+        sv, a, b, ea, eb, texto_evento = self._llegar_a_cuatro_en_tercera(Carta(7, "Espadas"), meta=18)
+        self.assertEqual(eb["vista"]["quien_actua"], "J")
+        self.assertIn("truco", eb["vista"]["acciones"])
+
+        # Beto canta Truco contra el 4 de Oros teniendo 7 de Espadas -> falta
+        b.enviar({"t": "accion", "seq": eb["seq"], "a": "truco"})
+        ea, eb = self._esperar_estado(a), self._esperar_estado(b)
+
+        self.assertEqual(ea["vista"]["puntos"], {"J": 2, "C": 0})
+        self.assertEqual(eb["vista"]["puntos"], {"J": 0, "C": 2})
+        self.assertEqual(ea["vista"]["nivel"], 1)
+        self.assertIsNone(ea["vista"]["truco_pendiente"])
+        self.assertFalse(ea["vista"]["terminada"])
+        self.assertEqual(eb["vista"]["acciones"], ["jugar:0", "mazo"])
+        self.assertEqual(ea["eventos"][-1]["tipo"], "truco_al_cuatro")
+        self.assertEqual(eb["eventos"][-1]["tipo"], "truco_al_cuatro")
+        self.assertIn("+2 pts para Vos.", texto_evento(Evento.from_dict(ea["eventos"][-1]), "J", "Beto"))
+        self.assertIn("+2 pts para Ana.", texto_evento(Evento.from_dict(eb["eventos"][-1]), "J", "Ana"))
+
+        # Reintentar Truco desde el cliente es rechazado por el servidor sin sumar más puntos
+        b.enviar({"t": "accion", "seq": eb["seq"], "a": "truco"})
+        err = b.recibir(2)
+        self.assertEqual(err, {"t": "error", "codigo": "accion_invalida"})
+        eb = self._esperar_estado(b)
+        self.assertEqual(eb["vista"]["puntos"], {"J": 0, "C": 2})
+
+        # Beto juega su última carta (7E > 4O -> Beto gana la mano por 1 pt)
+        b.enviar({"t": "accion", "seq": eb["seq"], "a": "jugar:0"})
+        ea, eb = self._esperar_estado(a), self._esperar_estado(b)
+        self.assertTrue(ea["vista"]["terminada"])
+        self.assertFalse(ea["vista"]["partida_terminada"])
+        self.assertEqual(ea["vista"]["puntos"], {"J": 2, "C": 1})
+        self.assertEqual(eb["vista"]["puntos"], {"J": 1, "C": 2})
+
+    def test_falta_del_cuatro_termina_partida_al_alcanzar_objetivo(self):
+        from truco_motor import Carta
+        sv, a, b, ea, eb, _ = self._llegar_a_cuatro_en_tercera(
+            Carta(1, "Bastos"), meta=18, puntos_j=16, puntos_c=10)
+        b.enviar({"t": "accion", "seq": eb["seq"], "a": "truco"})
+        ea, eb = self._esperar_estado(a), self._esperar_estado(b)
+        self.assertTrue(ea["vista"]["terminada"])
+        self.assertTrue(ea["vista"]["partida_terminada"])
+        self.assertTrue(eb["vista"]["partida_terminada"])
+        self.assertEqual(ea["vista"]["partida_ganador"], "J")
+        self.assertEqual(eb["vista"]["partida_ganador"], "C")
+        self.assertEqual(ea["vista"]["puntos"], {"J": 18, "C": 10})
+        self.assertEqual(eb["vista"]["puntos"], {"J": 10, "C": 18})
+
+    def test_excepcion_otro_cuatro_y_uno_de_espadas_en_red(self):
+        from truco_motor import Carta
+        for carta in (Carta(4, "Bastos"), Carta(1, "Espadas")):
+            with self.subTest(carta=str(carta)):
+                _, a, b, ea, eb, _ = self._llegar_a_cuatro_en_tercera(carta, meta=18)
+                b.enviar({"t": "accion", "seq": eb["seq"], "a": "truco"})
+                ea, eb = self._esperar_estado(a), self._esperar_estado(b)
+                self.assertEqual(ea["vista"]["puntos"], {"J": 0, "C": 0})
+                self.assertEqual(ea["vista"]["truco_pendiente"], ["C", 2])
+                self.assertEqual(eb["vista"]["truco_pendiente"], ["J", 2])
+                self.assertEqual(ea["eventos"][-1]["tipo"], "canto")
+
+
 class TestSinPantalla(unittest.TestCase):
     def test_servidor_no_importa_la_pantalla(self):
         import subprocess

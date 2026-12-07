@@ -155,6 +155,11 @@ def ganador_de_mano(rondas, mano):
 #   puede quien aceptó el canto anterior ("tiene el quiero"), en su turno y en cualquier
 #   ronda. Se puede responder "quiero retruco"/"quiero vale cuatro" directamente (acepta
 #   y sube). No querido: quien cantó suma lo que valía antes del canto (1, 2 o 3).
+# - Regla del 4 en la última jugada: si en la 3ª ronda, sin truco cantado, quien juega
+#   primero tira un 4 (de cualquier palo), el rival solo puede cantar truco si su última
+#   carta es otro 4 o el ancho de espadas. Si canta truco igual, el truco se anula (no
+#   puede volver a cantarlo en ese turno), quien tiró el 4 suma 2 puntos al instante (si
+#   alcanza o supera la meta termina el partido) y, si sigue, la mano continúa normal.
 # - Irse al mazo: el rival suma lo que vale la mano en ese momento (1 sin truco, o el
 #   truco querido). Si se va en la 1ª ronda con el envido todavía disponible (sin cantar
 #   y sin truco querido), el rival suma además 1 punto por el envido.
@@ -253,6 +258,7 @@ for _n, _t in NUMEROS_TEXTO.items():
 # ronda           None     n, resultado (J/C/P), cartas {asiento: c}  -
 # mano_ganada     None     ganador, puntos                           -
 # truco_no_querido None    ganador, puntos, nivel                    -
+# truco_al_cuatro None     ganador, puntos                           -
 # envido_no_querido None   ganador, puntos, canto                    -
 # falta_vale      None     puntos                                    -
 # envido_ganado   None     ganador, puntos, canto                    -
@@ -367,6 +373,9 @@ def texto_evento(e, yo="J", rival="CPU"):
     if t == "truco_no_querido":
         return (f"{nombre(d['ganador'])} suma {d['puntos']} pt(s) por el "
                 f"{NOMBRE_NIVEL[d['nivel']]} no querido.")
+    if t == "truco_al_cuatro":
+        return (f"¡Falta! No se puede cantar Truco al 4 en la última sin otro 4 o el 1 de Espadas. "
+                f"Truco anulado: +{d['puntos']} pts para {nombre(d['ganador'])}.")
     if t == "envido_no_querido":
         art, no_q = ("la", "no querida") if d["canto"] == "falta_envido" else ("el", "no querido")
         return (f"{nombre(d['ganador'])} suma {d['puntos']} pt(s) por {art} "
@@ -415,6 +424,28 @@ class AccionInvalida(Exception):
     pass
 
 
+def carta_habilita_truco_al_cuatro(carta):
+    """True si `carta` habilita cantar Truco ante un 4 en la 3ª ronda (otro 4 o 1 de Espadas)."""
+    return carta.numero == 4 or (carta.numero == 1 and carta.palo == "Espadas")
+
+
+def regla_del_cuatro_activa(m, q):
+    """True si es la 3ª ronda sin Truco cantado, el rival tiró un 4 y `q` aún tiene su carta."""
+    if m.ronda != 3 or m.nivel != 1 or m.truco_pendiente is not None or m.envido == "pendiente":
+        return False
+    baza = m.bazas[-1]
+    rival = OTRO[q]
+    carta_rival = baza.get(rival)
+    return (carta_rival is not None and carta_rival.numero == 4
+            and q not in baza and len(m.cartas[q]) == 1)
+
+
+def seria_falta_truco_al_cuatro(m, q):
+    """True si cantar Truco ahora cometería falta por la regla del 4 en la última jugada."""
+    return (regla_del_cuatro_activa(m, q)
+            and not any(carta_habilita_truco_al_cuatro(c) for c in m.cartas[q]))
+
+
 class ManoTruco:
     """Una mano (un reparto) de truco. Toda la lógica de reglas vive acá.
 
@@ -432,6 +463,7 @@ class ManoTruco:
         self.nivel = 1                  # lo que vale la mano (truco querido)
         self.quiero_de = None           # quien puede subir el truco
         self.truco_pendiente = None     # (cantor, nivel propuesto)
+        self.truco_anulado_cuatro = False  # True si ya cometió falta al 4 en la 3ª ronda
         self.envido = "libre"           # "libre", "pendiente" o "cerrado"
         self.envido_cantor = None       # el último que cantó en la cadena del envido
         self.envido_cantos = []         # ej. ["envido", "real_envido"]
@@ -473,7 +505,8 @@ class ManoTruco:
     def puede_truco(self, q):
         return (self.quien_actua() == q and self.truco_pendiente is None
                 and self.envido != "pendiente" and self.nivel < 4
-                and self.quiero_de in (None, q))
+                and self.quiero_de in (None, q)
+                and not self.truco_anulado_cuatro)
 
     def acciones(self, q):
         """Acciones legales de `q` ahora: "jugar:i", "envido", "real_envido",
@@ -543,7 +576,10 @@ class ManoTruco:
             self.envido_cantos.append(a)
             self._ev("canto", q, a, canto=a)
         elif a == "truco":
-            self._cantar_truco(q, self.nivel + 1)
+            if seria_falta_truco_al_cuatro(self, q):
+                self._falta_truco_cuatro(q)
+            else:
+                self._cantar_truco(q, self.nivel + 1)
         elif a == "mazo":
             self._mazo(q)
         elif self.envido == "pendiente":
@@ -572,6 +608,12 @@ class ManoTruco:
         self.truco_pendiente = (q, nivel)
         voz = VOZ_SUBIR[nivel] if contestando else VOZ_TRUCO[nivel]
         self._ev("canto", q, voz, canto=voz)
+
+    def _falta_truco_cuatro(self, q):
+        rival = OTRO[q]
+        self.truco_anulado_cuatro = True
+        self._ev("truco_al_cuatro", ganador=rival, puntos=2)
+        self._sumar(rival, 2)
 
     def _responder_truco(self, q, a):
         cantor, propuesto = self.truco_pendiente
@@ -658,6 +700,7 @@ class ManoTruco:
             "nivel": self.nivel,
             "quiero_de": self.quiero_de,
             "truco_pendiente": [tp[0], tp[1]] if tp else None,
+            "truco_anulado_cuatro": self.truco_anulado_cuatro,
             "envido": self.envido,
             "envido_cantor": self.envido_cantor,
             "envido_cantos": list(self.envido_cantos),
@@ -678,6 +721,7 @@ class ManoTruco:
         m.quiero_de = d["quiero_de"]
         tp = d["truco_pendiente"]
         m.truco_pendiente = (tp[0], tp[1]) if tp else None
+        m.truco_anulado_cuatro = bool(d.get("truco_anulado_cuatro", False))
         m.envido = d["envido"]
         m.envido_cantor = d["envido_cantor"]
         m.envido_cantos = list(d["envido_cantos"])
@@ -895,7 +939,7 @@ def decidir_cpu(m, rng=random, q="C"):
     canto = _decidir_envido(m, rng, acc, q)
     if canto:
         return canto
-    if "truco" in acc:
+    if "truco" in acc and not seria_falta_truco_al_cuatro(m, q):
         p = _prob_truco(m, q)
         r = rng.random()
         if (p >= 0.72 and r < 0.75) or (p >= 0.55 and r < 0.3) or (p < 0.3 and r < 0.06):

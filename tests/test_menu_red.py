@@ -822,6 +822,165 @@ class TestMejorasMenuYPartida(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(con_args["meta"], 18)
 
+    def test_partida_red_falta_cuatro_actualiza_pantalla_y_cartel_final(self):
+        class RngFijo:
+            def __init__(self, cj, cc):
+                self.cj, self.cc = list(cj), list(cc)
+
+            def choice(self, seq):
+                return "J"
+
+            def shuffle(self, mazo):
+                elegidas = self.cj + self.cc
+                resto = [c for c in mazo if c not in elegidas]
+                mazo[:] = resto + list(reversed(self.cc)) + list(reversed(self.cj))
+
+        cj = [truco.Carta(5, "Copas"), truco.Carta(3, "Espadas"), truco.Carta(4, "Oros")]
+        cc = [truco.Carta(12, "Bastos"), truco.Carta(6, "Copas"), truco.Carta(7, "Espadas")]
+        sv = srv.ServidorEnHilo(host="127.0.0.1", puerto=0, sala_unica=True, meta=18,
+                                pausa_mano=0.05, rng=RngFijo(cj, cc))
+        sv.iniciar()
+        self.addCleanup(sv.detener)
+
+        host_cli = red.ClienteRed("127.0.0.1", sv.puerto, "Ana", crear=True)
+        host_cli.conectar()
+        self.addCleanup(lambda: host_cli.cerrar(chau=False))
+
+        # Cliente Beto se conecta y juega con PartidaRed sobre TerminalBot
+        t = TerminalBot()
+        cli_beto = red.ClienteRed("127.0.0.1", sv.puerto, "Beto", al_llegar=t.despertar)
+        cli_beto.conectar()
+        self.addCleanup(lambda: cli_beto.cerrar(chau=False))
+
+        # Fijamos Ana=16, Beto=10 para que la falta de Beto termine la partida (16->18)
+        def fijar():
+            sala = next(iter(sv.servidor.salas.values()))
+            sala.mesa.partida.puntos["J"] = 16
+            sala.mesa.partida.puntos["C"] = 10
+
+        # Esperar sala lista en host y fijar puntos antes de empezar jugadas
+        fin = time.monotonic() + 3
+        estado_host = None
+        while time.monotonic() < fin:
+            m = host_cli.recibir(0.05)
+            if m and m["t"] == "estado":
+                estado_host = m
+                break
+        self.assertIsNotNone(estado_host)
+        sv.llamar(fijar)
+
+        # Hilo del host (Ana): juega sus cartas en orden (5C, 3E, 4O)
+        def correr_host():
+            m = estado_host
+            while True:
+                if m and m["t"] == "estado":
+                    v = m["vista"]
+                    if v["partida_terminada"]:
+                        return
+                    if v["quien_actua"] == "J":
+                        host_cli.enviar({"t": "accion", "seq": v["seq"], "a": "jugar:0"})
+                m = host_cli.recibir(0.5)
+                if m is None:
+                    return
+
+        hilo = threading.Thread(target=correr_host, daemon=True)
+        hilo.start()
+
+        # Beto juega R1 (1), R2 (1), y en R3 ante el 4O canta Truco (T) -> falta y fin de partida
+        acciones_beto = ["1", "1", "T", "\n"]
+
+        def elegir_beto(pie):
+            if "Volver al menú principal" in pie:
+                return "\n"
+            return acciones_beto.pop(0)
+
+        t.elegir = elegir_beto
+        motivo, puntos = truco.PartidaRed(t, cli_beto, "Ana", pausa_ronda=0.01,
+                                          yo="Beto", meta=18).jugar()
+        hilo.join(3)
+        self.assertEqual(motivo, "fin")
+        self.assertEqual(puntos, (10, 18))
+        mensajes = [" ".join(" ".join(f[-3:-1]).split()) for f in t.frames]
+        self.assertTrue(any(
+            "¡Falta! No se puede cantar Truco al 4 en la última sin otro 4 o el 1 de Espadas. "
+            "Truco anulado: +2 pts para Ana." in m for m in mensajes))
+        self.assertIn("GANÓ ANA", t.texto())
+
+    def test_partida_red_falta_cuatro_continua_mano_y_actualiza_ambas_pantallas(self):
+        class RngFijo:
+            def __init__(self, cj, cc):
+                self.cj, self.cc = list(cj), list(cc)
+
+            def choice(self, seq):
+                return "J"
+
+            def shuffle(self, mazo):
+                elegidas = self.cj + self.cc
+                resto = [c for c in mazo if c not in elegidas]
+                mazo[:] = resto + list(reversed(self.cc)) + list(reversed(self.cj))
+
+        cj = [truco.Carta(5, "Copas"), truco.Carta(3, "Espadas"), truco.Carta(4, "Oros")]
+        cc = [truco.Carta(12, "Bastos"), truco.Carta(6, "Copas"), truco.Carta(7, "Espadas")]
+        sv = srv.ServidorEnHilo(host="127.0.0.1", puerto=0, sala_unica=True, meta=18,
+                                pausa_mano=0.05, rng=RngFijo(cj, cc))
+        sv.iniciar()
+        self.addCleanup(sv.detener)
+
+        t_ana = TerminalBot()
+        t_beto = TerminalBot()
+        cli_ana = red.ClienteRed("127.0.0.1", sv.puerto, "Ana", crear=True, al_llegar=t_ana.despertar)
+        cli_ana.conectar()
+        self.addCleanup(lambda: cli_ana.cerrar(chau=False))
+        cli_beto = red.ClienteRed("127.0.0.1", sv.puerto, "Beto", al_llegar=t_beto.despertar)
+        cli_beto.conectar()
+        self.addCleanup(lambda: cli_beto.cerrar(chau=False))
+
+        # Ana tira 5C (1), 3E (1), 4O (1) y luego en la 2ª mano se va al menú para cortar limpio
+        pasos_ana = ["1", "1", "1", "Q", "S"]
+        pasos_beto = ["1", "1", "T", "1"]
+
+        def elegir_ana(pie):
+            if "Sí, volver al menú" in pie:
+                return "S"
+            if "Volver al menú principal" in pie:
+                return "\n"
+            return pasos_ana.pop(0) if pasos_ana else "Q"
+
+        def elegir_beto(pie):
+            if "Volver al menú principal" in pie:
+                return "\n"
+            return pasos_beto.pop(0) if pasos_beto else "1"
+
+        t_ana.elegir = elegir_ana
+        t_beto.elegir = elegir_beto
+
+        res_ana = {}
+
+        def correr_ana():
+            res_ana["r"] = truco.PartidaRed(t_ana, cli_ana, "Beto", pausa_ronda=0.01,
+                                            yo="Ana", meta=18).jugar()
+
+        hilo = threading.Thread(target=correr_ana, daemon=True)
+        hilo.start()
+        motivo_b, puntos_b = truco.PartidaRed(t_beto, cli_beto, "Ana", pausa_ronda=0.01,
+                                              yo="Beto", meta=18).jugar()
+        hilo.join(5)
+
+        self.assertEqual(motivo_b, "se_fue")
+        self.assertEqual(puntos_b, (1, 2))
+        self.assertEqual(res_ana["r"], ("abandono", (2, 1)))
+
+        msgs_ana = [" ".join(" ".join(f[-3:-1]).split()) for f in t_ana.frames]
+        msgs_beto = [" ".join(" ".join(f[-3:-1]).split()) for f in t_beto.frames]
+        esperado_ana = ("¡Falta! No se puede cantar Truco al 4 en la última sin otro 4 o el 1 de Espadas. "
+                        "Truco anulado: +2 pts para Vos.")
+        esperado_beto = ("¡Falta! No se puede cantar Truco al 4 en la última sin otro 4 o el 1 de Espadas. "
+                         "Truco anulado: +2 pts para Ana.")
+        self.assertTrue(any(esperado_ana in m for m in msgs_ana))
+        idx_b = next(i for i, m in enumerate(msgs_beto) if esperado_beto in m)
+        self.assertIn("ANA: 2/18", t_beto.frames[idx_b][0])
+        self.assertNotIn("[T] Truco", t_beto.frames[idx_b][-1])
+
 
 if __name__ == "__main__":
     unittest.main()

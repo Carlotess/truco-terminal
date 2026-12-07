@@ -20,8 +20,9 @@ from truco_motor import (  # noqa: F401
     CANTO_ENVIDO, CANTO_SUBIR, CANTO_TRUCO, CANTOS_ENVIDO, FRASES, JERARQUIA, META,
     NOMBRE_ENVIDO, NOMBRE_NIVEL, NUMEROS, NUMEROS_TEXTO, OTRO, PALOS, QUIEN, VALOR_ENVIDO,
     VOZ_SUBIR, VOZ_TRUCO, AccionInvalida, Carta, Evento, Jugador, JugadorCPU, ManoTruco,
-    ManoVista, Mesa, Partida, calcular_envido, crear_mazo, decidir_cpu, ganador_de_mano,
-    puntos_envido, subidas_envido, texto_evento, valor_falta,
+    ManoVista, Mesa, Partida, calcular_envido, carta_habilita_truco_al_cuatro, crear_mazo,
+    decidir_cpu, ganador_de_mano, puntos_envido, regla_del_cuatro_activa,
+    seria_falta_truco_al_cuatro, subidas_envido, texto_evento, valor_falta,
 )
 
 try:
@@ -2082,7 +2083,11 @@ class JugadorLocal(Jugador):
             self._esperar_mesa(self.libre if quien == "J" else self.listo)
 
     def notificar(self, eventos, vista):
+        inicio = len(self.eventos)
         self.eventos.extend(eventos)
+        for i, e in enumerate(eventos):
+            if e.tipo == "truco_al_cuatro":
+                self.desde = inicio + i
         if self.voces:
             for e in eventos:
                 if e.voz:

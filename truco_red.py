@@ -260,6 +260,7 @@ _DATOS_EVENTO = {
     "mano_ganada": {"ganador": _asiento, "puntos": lambda x: _entero(x, 1, 4)},
     "truco_no_querido": {"ganador": _asiento, "puntos": lambda x: _entero(x, 1, 4),
                          "nivel": lambda x: _entero(x, 2, 4)},
+    "truco_al_cuatro": {"ganador": _asiento, "puntos": lambda x: _entero(x, 2, 2)},
     "envido_no_querido": {"ganador": _asiento, "puntos": lambda x: _entero(x, 0, 99),
                           "canto": lambda x: x in CANTOS_ENVIDO},
     "falta_vale": {"puntos": lambda x: _entero(x, 0, 99)},
