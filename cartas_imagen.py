@@ -317,7 +317,245 @@ class Trabajador:
 # ==========================================================
 # Detección de capacidades
 # ==========================================================
-def _leer_respuesta(fd, espera=0.35):
+_WIN_FILE_TYPE_CHAR = 2
+_WIN_FILE_TYPE_PIPE = 3
+_WIN_ENABLE_LINE_INPUT = 0x0002
+_WIN_ENABLE_ECHO_INPUT = 0x0004
+_WIN_ENABLE_VIRTUAL_TERMINAL_INPUT = 0x0200
+_WIN_ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+_WIN_WAIT_OBJECT_0 = 0x00000000
+_WIN_KEY_EVENT = 0x0001
+_WIN_KERNEL32 = None
+_WIN_STRUCTS = None
+
+
+def _structs_windows():
+    global _WIN_STRUCTS
+    if _WIN_STRUCTS is None:
+        import ctypes
+        from ctypes import wintypes
+
+        class _COORD(ctypes.Structure):
+            _fields_ = [("X", wintypes.SHORT), ("Y", wintypes.SHORT)]
+
+        class _CONSOLE_FONT_INFOEX(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.ULONG),
+                ("nFont", wintypes.DWORD),
+                ("dwFontSize", _COORD),
+                ("FontFamily", wintypes.UINT),
+                ("FontWeight", wintypes.UINT),
+                ("FaceName", wintypes.WCHAR * 32),
+            ]
+
+        class _KEY_EVENT_RECORD(ctypes.Structure):
+            _fields_ = [
+                ("bKeyDown", wintypes.BOOL),
+                ("wRepeatCount", wintypes.WORD),
+                ("wVirtualKeyCode", wintypes.WORD),
+                ("wVirtualScanCode", wintypes.WORD),
+                ("UnicodeChar", wintypes.WCHAR),
+                ("dwControlKeyState", wintypes.DWORD),
+            ]
+
+        class _INPUT_RECORD(ctypes.Structure):
+            _fields_ = [
+                ("EventType", wintypes.WORD),
+                ("_pad", wintypes.WORD),
+                ("KeyEvent", _KEY_EVENT_RECORD),
+            ]
+
+        _WIN_STRUCTS = (_CONSOLE_FONT_INFOEX, _INPUT_RECORD)
+    return _WIN_STRUCTS
+
+
+def _kernel32_windows():
+    global _WIN_KERNEL32
+    if _WIN_KERNEL32 is None:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetFileType.argtypes = [wintypes.HANDLE]
+        k32.GetFileType.restype = wintypes.DWORD
+        k32.PeekNamedPipe.argtypes = [
+            wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        k32.PeekNamedPipe.restype = wintypes.BOOL
+        k32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.GetConsoleMode.restype = wintypes.BOOL
+        k32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k32.SetConsoleMode.restype = wintypes.BOOL
+        k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k32.WaitForSingleObject.restype = wintypes.DWORD
+        k32.ReadFile.argtypes = [
+            wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
+        ]
+        k32.ReadFile.restype = wintypes.BOOL
+        k32.PeekConsoleInputW.argtypes = [
+            wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        k32.PeekConsoleInputW.restype = wintypes.BOOL
+        k32.ReadConsoleInputW.argtypes = [
+            wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        k32.ReadConsoleInputW.restype = wintypes.BOOL
+        k32.FlushConsoleInputBuffer.argtypes = [wintypes.HANDLE]
+        k32.FlushConsoleInputBuffer.restype = wintypes.BOOL
+        k32.GetCurrentConsoleFontEx.argtypes = [wintypes.HANDLE, wintypes.BOOL, wintypes.LPVOID]
+        k32.GetCurrentConsoleFontEx.restype = wintypes.BOOL
+        _WIN_KERNEL32 = k32
+    return _WIN_KERNEL32
+
+
+def _tiene_tecla_consola_windows(k32, handle):
+    """Descarta eventos sin caracteres (focus, resize, mouse, key-up) antes de ReadFile."""
+    import ctypes
+    from ctypes import wintypes
+
+    _, input_record_cls = _structs_windows()
+    rec = input_record_cls()
+    n = wintypes.DWORD(0)
+    if not k32.PeekConsoleInputW(handle, ctypes.byref(rec), 1, ctypes.byref(n)):
+        return True
+    if not n.value:
+        return False
+    if rec.EventType == _WIN_KEY_EVENT and rec.KeyEvent.bKeyDown and rec.KeyEvent.UnicodeChar != "\x00":
+        return True
+    k32.ReadConsoleInputW(handle, ctypes.byref(rec), 1, ctypes.byref(n))
+    return False
+
+
+def _soporta_vt_windows(fd_in, salida):
+    """True si en Windows es seguro enviar la sonda VT (pipe de tests o consola con VT)."""
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    try:
+        h_in = msvcrt.get_osfhandle(fd_in)
+    except (OSError, ValueError):
+        return False
+    k32 = _kernel32_windows()
+    tipo_in = k32.GetFileType(h_in)
+    if tipo_in == _WIN_FILE_TYPE_PIPE:
+        return True
+    if tipo_in != _WIN_FILE_TYPE_CHAR:
+        return False
+    modo_in = wintypes.DWORD(0)
+    if not k32.GetConsoleMode(h_in, ctypes.byref(modo_in)):
+        return False
+    if not (modo_in.value & _WIN_ENABLE_VIRTUAL_TERMINAL_INPUT):
+        if not k32.SetConsoleMode(h_in, modo_in.value | _WIN_ENABLE_VIRTUAL_TERMINAL_INPUT):
+            return False
+        k32.SetConsoleMode(h_in, modo_in.value)
+    try:
+        fd_out = salida.fileno()
+        h_out = msvcrt.get_osfhandle(fd_out)
+    except (AttributeError, OSError, ValueError):
+        return True
+    if k32.GetFileType(h_out) != _WIN_FILE_TYPE_CHAR:
+        return True
+    modo_out = wintypes.DWORD(0)
+    if not k32.GetConsoleMode(h_out, ctypes.byref(modo_out)):
+        return False
+    if modo_out.value & _WIN_ENABLE_VIRTUAL_TERMINAL_PROCESSING:
+        return True
+    if k32.SetConsoleMode(h_out, modo_out.value | _WIN_ENABLE_VIRTUAL_TERMINAL_PROCESSING):
+        k32.SetConsoleMode(h_out, modo_out.value)
+        return True
+    return False
+
+
+def _leer_respuesta_windows(fd, espera=0.35, patron=rb"\033\[\?[\d;]*c"):
+    """Lee la respuesta a una sonda VT en Windows (pipe o consola) con timeout."""
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    try:
+        handle = msvcrt.get_osfhandle(fd)
+    except (OSError, ValueError):
+        return b""
+    k32 = _kernel32_windows()
+    tipo = k32.GetFileType(handle)
+    limite = time.monotonic() + espera
+    datos = b""
+
+    if tipo == _WIN_FILE_TYPE_PIPE:
+        avail = wintypes.DWORD(0)
+        while time.monotonic() < limite:
+            if not k32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None):
+                break
+            if avail.value:
+                try:
+                    bloque = os.read(fd, min(avail.value, 1024))
+                except OSError:
+                    break
+                if not bloque:
+                    break
+                datos += bloque
+                if patron and re.search(patron, datos):
+                    break
+            else:
+                restante = limite - time.monotonic()
+                if restante <= 0:
+                    break
+                time.sleep(min(0.01, restante))
+        return datos
+
+    if tipo == _WIN_FILE_TYPE_CHAR:
+        modo_orig = wintypes.DWORD(0)
+        if not k32.GetConsoleMode(handle, ctypes.byref(modo_orig)):
+            return b""
+        modo_nuevo = ((modo_orig.value & ~(_WIN_ENABLE_LINE_INPUT | _WIN_ENABLE_ECHO_INPUT))
+                      | _WIN_ENABLE_VIRTUAL_TERMINAL_INPUT)
+        if not k32.SetConsoleMode(handle, modo_nuevo):
+            return b""
+        try:
+            buf = ctypes.create_string_buffer(1024)
+            leidos = wintypes.DWORD(0)
+            while time.monotonic() < limite:
+                restante_ms = max(0, int((limite - time.monotonic()) * 1000))
+                if k32.WaitForSingleObject(handle, restante_ms) != _WIN_WAIT_OBJECT_0:
+                    break
+                if not _tiene_tecla_consola_windows(k32, handle):
+                    continue
+                if not k32.ReadFile(handle, buf, len(buf), ctypes.byref(leidos), None):
+                    break
+                if not leidos.value:
+                    break
+                datos += buf.raw[:leidos.value]
+                if patron and re.search(patron, datos):
+                    break
+            # Drenar cualquier byte rezagado para que nunca contamine stdin ni el prompt
+            drenar_hasta = time.monotonic() + 0.025
+            while time.monotonic() < drenar_hasta:
+                restante_ms = max(0, int((drenar_hasta - time.monotonic()) * 1000))
+                if k32.WaitForSingleObject(handle, restante_ms) != _WIN_WAIT_OBJECT_0:
+                    break
+                if not _tiene_tecla_consola_windows(k32, handle):
+                    continue
+                if not k32.ReadFile(handle, buf, len(buf), ctypes.byref(leidos), None) or not leidos.value:
+                    break
+            k32.FlushConsoleInputBuffer(handle)
+        except OSError:
+            pass
+        finally:
+            k32.SetConsoleMode(handle, modo_orig.value)
+        return datos
+
+    return b""
+
+
+def _leer_respuesta(fd, espera=0.35, patron=rb"\033\[\?[\d;]*c"):
+    if os.name == "nt":
+        return _leer_respuesta_windows(fd, espera, patron=patron)
     datos = b""
     limite = time.monotonic() + espera
     while time.monotonic() < limite:
@@ -328,7 +566,7 @@ def _leer_respuesta(fd, espera=0.35):
         if not bloque:
             break
         datos += bloque
-        if re.search(rb"\033\[\?[\d;]*c", datos):
+        if patron and re.search(patron, datos):
             break
     return datos
 
@@ -361,6 +599,8 @@ def detectar(fd_in, salida, env=os.environ):
     """Pregunta a la terminal (consulta kitty a=q + DA1) y devuelve (modo, motivo)."""
     if en_multiplexor_o_remoto(env):
         return elegir_modo(False, False, env)
+    if os.name == "nt" and not _soporta_vt_windows(fd_in, salida):
+        return elegir_modo(False, False, env)
     salida.write("\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\033\\\033[c")
     salida.flush()
     resp = _leer_respuesta(fd_in)
@@ -374,8 +614,48 @@ def detectar(fd_in, salida, env=os.environ):
     return elegir_modo(kitty, sixel, env)
 
 
+def _tamano_celda_windows(fd):
+    """Píxeles por celda (ancho, alto) vía GetCurrentConsoleFontEx, o None."""
+    import ctypes
+    import msvcrt
+
+    try:
+        handle = msvcrt.get_osfhandle(fd)
+    except (OSError, ValueError):
+        return None
+    font_info_cls, _ = _structs_windows()
+    info = font_info_cls()
+    info.cbSize = ctypes.sizeof(info)
+    if not _kernel32_windows().GetCurrentConsoleFontEx(handle, False, ctypes.byref(info)):
+        return None
+    cw, ch = int(info.dwFontSize.X), int(info.dwFontSize.Y)
+    if cw > 0 and ch > 0:
+        return cw, ch
+    return None
+
+
+def consultar_tamano_celda(fd_in, salida, espera=0.2):
+    """Píxeles por celda (ancho, alto) consultando CSI 16 t (\\033[16t), o None."""
+    if os.name == "nt" and not _soporta_vt_windows(fd_in, salida):
+        return None
+    try:
+        salida.write("\033[16t")
+        salida.flush()
+        resp = _leer_respuesta(fd_in, espera=espera, patron=rb"\033\[6;\d+;\d+t")
+    except (OSError, ValueError):
+        return None
+    m = re.search(rb"\033\[6;(\d+);(\d+)t", resp)
+    if m:
+        ch, cw = int(m.group(1)), int(m.group(2))
+        if cw > 0 and ch > 0:
+            return cw, ch
+    return None
+
+
 def tamano_celda(fd):
-    """Píxeles por celda (ancho, alto) según TIOCGWINSZ, o None si no se sabe."""
+    """Píxeles por celda (ancho, alto) según TIOCGWINSZ o consola Windows, o None."""
+    if os.name == "nt":
+        return _tamano_celda_windows(fd)
     try:
         import fcntl
         import termios
