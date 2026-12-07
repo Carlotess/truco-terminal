@@ -4,11 +4,15 @@ el cliente (`ClienteRed`).
 Solo biblioteca estándar y sin pantalla: lo usan el juego (truco.py), el servidor
 (truco_servidor.py) y los tests. Nada de lo que llega por la red se usa sin validar.
 
-Protocolo v1: cada mensaje es un objeto JSON en una línea UTF-8 terminada en "\\n".
+Protocolo v2: cada mensaje es un objeto JSON en una línea UTF-8 terminada en "\\n".
+(v2 suma la consulta a un servidor dedicado y los cierres por vencimiento; un cliente v1
+recibe {"t":"error","codigo":"version"} y su juego ya le dice que actualice.)
 
-    C→S  {"t":"hola","v":1,"nombre":"Ana","crear":true}        crear la sala (quien hostea)
-    C→S  {"t":"hola","v":1,"nombre":"Beto","sala":"K7QM2P"}      unirse (en autohost, sala opcional)
-    S→C  {"t":"bienvenida","v":1,"sala":"K7QM2P","token":"<32 hex>","nombre":"Beto"}
+    C→S  {"t":"hola","v":2,"nombre":"Ana","crear":true}        crear una sala
+    C→S  {"t":"hola","v":2,"nombre":"Beto","sala":"K7QM2P"}      unirse (en autohost, sala opcional)
+    C→S  {"t":"hola","v":2,"consulta":true}                      ¿qué servidor es? (y se cierra)
+    S→C  {"t":"info","v":2,"dedicado":true,"lista":[{"sala":..,"nombre":..}],"lleno":false}
+    S→C  {"t":"bienvenida","v":2,"sala":"K7QM2P","token":"<32 hex>","nombre":"Beto"}
     S→C  {"t":"sala","estado":"esperando"|"lista","rival":"Ana"}
     S→C  {"t":"estado","tipo":"mano"|"accion"|"completo","seq":17,"vista":{...},
           "eventos":[...],"pausa":6}      solo lo que ese jugador puede ver (vista relativa)
@@ -17,6 +21,7 @@ Protocolo v1: cada mensaje es un objeto JSON en una línea UTF-8 terminada en "\
     S→C  {"t":"rival","estado":"desconectado"|"volvio"|"se_fue","espera":120}
     C→S  {"t":"volver","v":1,"sala":"K7QM2P","token":"..."}        reconexión
     S→C  {"t":"error","codigo":"accion_invalida"|"viejo"|"version"|"sala_llena"|...}
+         (con "version" va "esperada": la versión del servidor)
     ambos {"t":"ping"} / {"t":"pong"}
     C→S  {"t":"chau"}                                             me voy: la sala termina
     S→C  {"t":"cerrando"}                                         el servidor se apaga
@@ -35,7 +40,7 @@ import unicodedata
 
 from truco_motor import CANTOS_ENVIDO, FRASES, JERARQUIA
 
-VERSION = 1
+VERSION = 2
 PUERTO = 4747                   # TCP: la sala
 PUERTO_DESCUBRIR = 4748         # UDP: búsqueda de salas en la red local
 MAX_LINEA_CLIENTE = 1024        # lo más largo que el servidor acepta de un cliente (bytes)
@@ -43,6 +48,7 @@ MAX_LINEA_SERVIDOR = 64 * 1024  # lo más largo que un cliente acepta del servid
 MAX_DATAGRAMA = 512
 MAX_PROFUNDIDAD = 6             # anidamiento máximo de un mensaje JSON
 MAX_NOMBRE = 14                 # caracteres de un nombre de jugador
+MAX_LISTA = 20                  # salas abiertas que manda un servidor al consultarlo
 INTERVALO_PING = 5.0            # el cliente manda ping cada tanto...
 SILENCIO_CLIENTE = 15.0         # ...y si no oye nada en este tiempo, la conexión se cortó
 PLAZO_RECONEXION = 120.0        # cuánto reintenta el cliente (y guarda el asiento el servidor)
@@ -51,6 +57,8 @@ RECHAZO_FATAL = 15.0            # conexión rechazada todo este tiempo: la sala 
 ASIENTOS = ("J", "C")
 ACCIONES = re.compile(r"^(jugar:[0-2]|envido|real_envido|falta_envido|truco|mazo|quiero|no_quiero|subir)$")
 CODIGO_SALA = re.compile(r"^[A-Z0-9]{4,10}$")
+ALFABETO_SALA = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"     # sin 0/O ni 1/I: fácil de dictar
+LARGO_SALA = 6
 TOKEN = re.compile(r"^[0-9a-f]{32}$")
 CODIGO_ERROR = re.compile(r"^[a-z_]{1,32}$")
 _CANTOS = {"envido", "real_envido", "falta_envido", "truco", "retruco", "vale_cuatro",
@@ -72,6 +80,14 @@ class ErrorConexion(Exception):
 # Textos fijos para cada código: nunca se muestra texto que venga de la red.
 TEXTO_ERROR = {
     "version": "El otro juego es de otra versión: actualicen los dos (git pull).",
+    "version_vieja": "Tu juego es más viejo que el del otro lado: actualizalo (git pull).",
+    "version_servidor": "El servidor tiene una versión más vieja del juego: hay que actualizarlo.",
+    "sala_codigo": "No hay ninguna sala abierta con ese código.",
+    "codigo": "El código tiene 6 letras y números (ejemplo: K7Q M2P).",
+    "sala_vencida": "La sala venció: nadie entró a tiempo. Creá otra.",
+    "sala_inactiva": "La sala se cerró por inactividad.",
+    "muchas_salas": "Ya tenés varias salas abiertas en ese servidor; cerralas primero.",
+    "no_dedicado": "Esa dirección es una sala de la red local, no un servidor: usá «Unirse a una sala».",
     "sala_llena": "La sala ya está completa.",
     "sala_inexistente": "Esa sala ya no existe.",
     "sala_ocupada": "Ya hay una sala abierta en ese servidor.",
@@ -125,6 +141,24 @@ def limpiar_texto(texto, maximo):
 
 def limpiar_nombre(nombre):
     return limpiar_texto(nombre, MAX_NOMBRE)
+
+
+def normalizar_codigo(texto):
+    """Lo que escribe el jugador ("k7q m2p", "K7Q-M2P") -> "K7QM2P", o None si no es un
+    código válido. Los códigos no usan 0, O, 1 ni I: si aparecen, se rechaza (mejor un
+    aviso que adivinar)."""
+    if not isinstance(texto, str):
+        return None
+    c = "".join(ch for ch in texto.upper() if ch not in " -_.")
+    if len(c) != LARGO_SALA or any(ch not in ALFABETO_SALA for ch in c):
+        return None
+    return c
+
+
+def mostrar_codigo(codigo):
+    """"K7QM2P" -> "K7Q M2P" (en dos mitades se dicta mejor)."""
+    m = len(codigo) // 2
+    return codigo[:m] + " " + codigo[m:] if len(codigo) >= 6 else codigo
 
 
 # ==========================================
@@ -219,8 +253,10 @@ def validar_cliente(msg):
         _exigir(sala is None or _codigo_sala(sala), "sala")
         crear = msg.get("crear", False)
         _exigir(isinstance(crear, bool), "crear")
+        consulta = msg.get("consulta", False)
+        _exigir(isinstance(consulta, bool), "consulta")
         return {"t": t, "v": msg["v"], "nombre": nombre, "sala": _codigo_sala(sala),
-                "crear": crear}
+                "crear": crear, "consulta": consulta}
     if t == "volver":
         _exigir(_entero(msg.get("v"), 0, 10 ** 6), "version")
         _exigir(_codigo_sala(msg.get("sala")), "sala")
@@ -355,7 +391,21 @@ def validar_servidor(msg):
     if t == "error":
         codigo = msg.get("codigo")
         _exigir(isinstance(codigo, str) and CODIGO_ERROR.match(codigo), "error_codigo")
-        return {"t": t, "codigo": codigo}
+        r = {"t": t, "codigo": codigo}
+        if _entero(msg.get("esperada"), 0, 10 ** 6):
+            r["esperada"] = msg["esperada"]
+        return r
+    if t == "info":
+        _exigir(_entero(msg.get("v"), 0, 10 ** 6), "version")
+        lista = msg.get("lista")
+        _exigir(lista is None or (isinstance(lista, list) and len(lista) <= MAX_LISTA), "lista")
+        salas = []
+        for s in lista or []:
+            _exigir(isinstance(s, dict) and _codigo_sala(s.get("sala")), "lista_sala")
+            salas.append({"sala": _codigo_sala(s["sala"]),
+                          "nombre": limpiar_nombre(s.get("nombre")) or "Sala"})
+        return {"t": t, "v": msg["v"], "dedicado": msg.get("dedicado") is True,
+                "publica": lista is not None, "lista": salas, "lleno": msg.get("lleno") is True}
     if t in ("pong", "ping", "cerrando"):
         return {"t": t}
     raise ErrorProtocolo("tipo")
@@ -643,6 +693,41 @@ def ayuda_firewall(puerto=PUERTO, puerto_udp=PUERTO_DESCUBRIR, sistema=None, hay
 # ==========================================
 # CLIENTE
 # ==========================================
+def codigo_version(otra):
+    """Qué decir cuando el otro lado habla otra versión del protocolo."""
+    if otra is None:
+        return "version"
+    return "version_vieja" if otra > VERSION else "version_servidor"
+
+
+def codigo_rechazo(err):
+    """El código de error para mostrar (el de versión dice quién tiene que actualizar)."""
+    if err["codigo"] == "version":
+        return codigo_version(err.get("esperada"))
+    return err["codigo"]
+
+
+def consultar_servidor(host, puerto=PUERTO, espera=5.0):
+    """Pregunta a un servidor qué es y qué salas abiertas muestra. Devuelve el "info"
+    validado ({"dedicado", "publica", "lista", "lleno"}) o lanza ErrorConexion. Un servidor
+    v1 contesta error de versión (sin pistas: se asume que es más viejo)."""
+    cli = ClienteRed(host, puerto)
+    sock = cli._abrir(espera)
+    try:
+        _, info = cli._saludo(sock, {"t": "hola", "v": VERSION, "consulta": True}, espera)
+    except ErrorConexion as e:
+        if e.codigo == "version" or e.codigo == "mensaje_invalido":
+            raise ErrorConexion("version_servidor") from None
+        raise
+    try:
+        sock.close()
+    except OSError:
+        pass
+    if info["t"] != "info":
+        raise ErrorConexion("protocolo")
+    return info
+
+
 class _Lector:
     """Lee líneas de un socket con tope de tamaño (sin makefile: anda con timeouts)."""
 
@@ -749,10 +834,10 @@ class ClienteRed:
                     raise ErrorConexion("sin_respuesta")
                 r = validar_servidor(decodificar(linea, MAX_LINEA_SERVIDOR))
                 if r["t"] == "error":
-                    raise ErrorConexion(r["codigo"])
-                if r["t"] == "bienvenida":
+                    raise ErrorConexion(codigo_rechazo(r))
+                if r["t"] in ("bienvenida", "info"):
                     if r["v"] != VERSION:
-                        raise ErrorConexion("version")
+                        raise ErrorConexion(codigo_version(r["v"]))
                     return lector, r
         except ErrorProtocolo:
             sock.close()
@@ -917,7 +1002,8 @@ class ClienteRed:
                 lector, _ = self._saludo(
                     sock, {"t": "volver", "v": VERSION, "sala": self.sala, "token": self.token}, 5.0)
             except ErrorConexion as e:
-                if e.codigo in ("token", "sala_inexistente", "version", "protocolo"):
+                if e.codigo in ("token", "sala_inexistente", "version", "version_vieja",
+                                "version_servidor", "protocolo"):
                     self._poner({"t": "_red", "estado": "perdida", "motivo": e.codigo})
                     return False
                 if e.codigo == "rechazada":

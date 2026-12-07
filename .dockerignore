@@ -1,0 +1,5 @@
+# El contexto solo necesita los tres módulos del servidor
+*
+!truco_motor.py
+!truco_red.py
+!truco_servidor.py

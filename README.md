@@ -38,7 +38,8 @@ Arranca en un menú (flechas o el número y Enter):
 1. **Jugar contra la CPU**
 2. **Hostear una sala**: abre una partida en tu PC para que otro se una ([Jugar en red](#jugar-en-red))
 3. **Unirse a una sala**: busca las salas de la red local, o se escribe la IP a mano
-4. *Buscar un servidor*: todavía no (llega con el servidor dedicado)
+4. **Buscar un servidor**: entra a un servidor dedicado; ahí se crea una sala con código o
+   se entra a una escribiendo el código ([Servidor dedicado](#servidor-dedicado))
 
 Con `N` cambiás tu nombre, que se muestra en la mesa del rival y queda guardado. Para ir
 directo a la partida contra la CPU, `python3 truco.py --cpu`.
@@ -86,6 +87,7 @@ en la partida.
 | `--cpu` | Jugar contra la CPU sin pasar por el menú |
 | `--crear-sala` | Hostear una sala sin pasar por el menú |
 | `--unirse [IP[:PUERTO]]` | Unirse a esa dirección; sin dirección, abre la lista de salas de la red |
+| `--servidor [DIRECCION]` | Ir directo a *Buscar un servidor* (con la dirección, la usa) |
 | `--nombre NOMBRE` | Tu nombre en la mesa (queda guardado) |
 | `--puerto N` | Puerto de la sala (por defecto 4747; si está ocupado se prueba el siguiente) |
 | `--escuchar IP` | Al hostear, escuchar solo en esa IP (por defecto en todas) |
@@ -172,6 +174,97 @@ cree nada al cliente: valida cada jugada con el motor, cada jugador recibe solo 
 conexiones. Los nombres llegan limpios de secuencias de escape y caracteres de control. El
 registro de la sala queda en `~/.cache/truco/servidor.log` (en Windows, en
 `%USERPROFILE%\.cache\truco`).
+
+## Servidor dedicado
+
+En vez de que uno hostee en su PC, el juego corre en un servidor que atiende muchas salas
+a la vez. Cada sala tiene un **código de 6 letras y números** (sin 0, O, 1 ni I, para que
+se dicte sin confusiones), por ejemplo `K7Q M2P`.
+
+### Jugar en un servidor
+
+1. Los dos: `python3 truco.py` (en Windows `py truco.py`) → **4 Buscar un servidor** y la
+   dirección del servidor, por ejemplo `192.168.1.10` o `truco.ejemplo.net:4747`. La
+   última queda guardada.
+2. Uno toca **C** (crear sala): la pantalla muestra el código y queda esperando.
+3. El otro toca **U** (unirse con código) y escribe el código que le dictaron (mayúsculas,
+   minúsculas, con o sin espacio: da igual). La partida empieza sola.
+
+Si el servidor muestra la lista de salas (opción `--lista`), también se puede elegir con
+las flechas y Enter. Una sala que espera rival vence a los 15 minutos, y una partida sin
+ninguna jugada en 20 minutos se cierra. Los cortes de conexión se recuperan igual que en la
+red local. Para unirse desde Windows no hace falta tocar el firewall: la conexión sale de
+la PC hacia el servidor.
+
+### Levantarlo con Docker
+
+En el equipo que va a ser el servidor (con Docker y Docker Compose):
+
+```sh
+git clone https://github.com/Carlotess/truco-terminal.git
+cd truco-terminal
+docker compose up -d          # construye la imagen y lo deja corriendo
+docker compose ps             # STATUS: Up … (healthy)
+docker compose logs -f        # salas creadas, partidas, errores
+docker compose down           # apagarlo
+```
+
+La imagen es `python:3.13-slim` con solo `truco_motor.py`, `truco_red.py` y
+`truco_servidor.py`, corriendo con un usuario sin privilegios. `compose.yaml` publica el
+4747/tcp, reinicia el contenedor si se cae, lo revisa cada 30 s (healthcheck) y lo limita
+(solo lectura, sin capabilities, 128 MB, media CPU, 64 procesos). Se ajusta con variables
+de entorno o un archivo `.env` al lado de `compose.yaml`:
+
+| Variable | Por defecto | Para qué |
+|---|---|---|
+| `TRUCO_IP` | `0.0.0.0` | IP del equipo donde escuchar (por ejemplo, solo la de la LAN o la de Tailscale) |
+| `TRUCO_PUERTO` | `4747` | Puerto publicado en el equipo |
+| `TRUCO_MAX_SALAS` | `50` | Salas a la vez |
+| `TRUCO_ESPERA_SALA` | `15` | Minutos que una sala espera rival |
+| `TRUCO_LOG` | `INFO` | `DEBUG`, `INFO`, `WARNING` o `ERROR` |
+
+Si el equipo tiene firewall, abrí el 4747/tcp como en [En Linux](#en-linux). Para que
+otro se conecte desde fuera de tu casa, lo más simple y seguro es que los dos estén en la
+misma VPN (Tailscale o ZeroTier) y usar la IP de la VPN del servidor.
+
+Sin Docker, con Python 3.8 o más nuevo:
+
+```sh
+python3 truco_servidor.py --host 0.0.0.0 --puerto 4747 --max-salas 50
+```
+
+| Opción | Efecto |
+|---|---|
+| `--host IP` / `--puerto N` | Dónde escuchar (por defecto `0.0.0.0:4747`) |
+| `--max-salas N` | Salas a la vez (por defecto 64) |
+| `--max-conexiones N` | Conexiones a la vez (por defecto 2 por sala + 16) |
+| `--max-por-ip N` | Conexiones a la vez desde una IP (por defecto 6) |
+| `--max-salas-ip N` | Salas abiertas creadas desde una IP (por defecto 3) |
+| `--espera-sala MIN` | Minutos hasta que vence una sala sin rival (por defecto 15) |
+| `--lista` | Mostrar las salas que esperan rival a quien consulte (por defecto no) |
+| `--a 30\|15` | A cuántos puntos son los partidos |
+| `--log NIVEL` / `--log-archivo RUTA` | Nivel del registro y archivo (por defecto, a la salida de errores) |
+| `--chequear` | No sirve: consulta al servidor y sale con 0 si contesta (lo usa el healthcheck) |
+| `--sala-unica --anunciar` | Una sola sala sin código, que aparece en la lista de la red local (como *Hostear*) |
+
+### Seguridad del servidor
+
+- **Sin cifrado todavía (TLS llega en una etapa posterior)**: las jugadas, los nombres y
+  los códigos viajan en claro. Usalo en la red de casa o dentro de una VPN; no lo publiques
+  en internet abriendo el puerto en el router.
+- El servidor no confía en el cliente: valida cada jugada con el motor y le manda a cada
+  uno solo su vista (nunca las cartas del rival ni el mazo).
+- Límites: 1 KB por línea, JSON plano y poco anidado, ráfaga de 30 mensajes (15 por
+  segundo), 10 s para saludar y 30 s de silencio como máximo, conexiones por IP, conexiones
+  nuevas por minuto, salas por IP y salas en total, y 20 códigos o tokens equivocados por
+  minuto y por IP.
+- Los nombres se limpian de secuencias de escape y caracteres de control en el servidor y
+  de nuevo en cada cliente. El registro no guarda tokens.
+- Si el juego y el servidor tienen distinta versión del protocolo, el que tiene que
+  actualizar recibe un aviso claro (*actualizá el juego*) en vez de un error raro.
+- En Docker, en este mismo equipo, las conexiones que llegan por `127.0.0.1` se ven en el
+  registro con la IP interna de Docker (172.x): para los límites por IP cuentan como una
+  sola. Desde otras PCs se ve la IP real.
 ## Sonido
 
 Cada carta que llega a la mesa, tuya o de la CPU, suena como un naipe que se desliza y se
@@ -308,7 +401,8 @@ mira el marcador (la canta si ganarla le da el partido o si el rival está por g
 | `truco.py` | Juego en la terminal: tablero, teclado, voces, efectos y `JugadorLocal` |
 | `truco_motor.py` | Motor sin pantalla: reglas (`ManoTruco`), CPU, eventos, `vista_para` y `Mesa` |
 | `truco_red.py` | Protocolo de red, validación de mensajes, cliente con reconexión y búsqueda en la LAN |
-| `truco_servidor.py` | Servidor de salas (asyncio, sin pantalla): reparte y valida con el motor. Corre dentro del juego al hostear, o solo: `python3 truco_servidor.py --sala-unica --anunciar` |
+| `truco_servidor.py` | Servidor de salas (asyncio, sin pantalla): reparte y valida con el motor. Corre dentro del juego al hostear, o como servidor dedicado con salas por código (ver [Servidor dedicado](#servidor-dedicado)) |
+| `Dockerfile`, `compose.yaml` | Imagen y servicio del servidor dedicado |
 | `anotador.py` | Anotador de fósforos: panel lateral y versión compacta |
 | `cartas_imagen.py` | Cartas y fósforos como imagen (kitty y Sixel), bloques y detección de la terminal |
 | `tests/` | Tests con `unittest` |

@@ -2,9 +2,12 @@
 
 Reparte, valida cada acción con el motor (`truco_motor`) y le manda a cada jugador solo su
 vista: las cartas del rival y el mazo nunca salen de acá. Corre embebido en el juego del
-que hostea (`ServidorEnHilo`, el que hostea es un cliente más) o solo:
+que hostea (`ServidorEnHilo`, el que hostea es un cliente más) o solo, como servidor
+dedicado con muchas salas, cada una con su código de 6 letras:
 
-    python3 truco_servidor.py --puerto 4747
+    python3 truco_servidor.py --host 0.0.0.0 --puerto 4747 --max-salas 50
+
+(en Docker: ver Dockerfile y compose.yaml). Sin TLS: las jugadas viajan en claro.
 
 Solo biblioteca estándar (asyncio). El protocolo está en `truco_red`.
 """
@@ -24,8 +27,8 @@ from truco_motor import META, OTRO, Jugador, Mesa
 
 log = logging.getLogger("truco.servidor")
 
-ALFABETO_SALA = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"     # sin 0/O ni 1/I
-LARGO_SALA = 6
+ALFABETO_SALA = red.ALFABETO_SALA     # sin 0/O ni 1/I: 32^6 ≈ mil millones de códigos
+LARGO_SALA = red.LARGO_SALA
 PAUSA_MANO = 6.0            # entre manos: este tiempo, o hasta que los dos digan "listo"
 ESPERA_HOLA = 10.0          # el primer mensaje tiene que llegar en este tiempo
 SILENCIO_MAX = 30.0         # una conexión callada este tiempo se da por cortada
@@ -37,6 +40,13 @@ MAX_SALIDA = 512 * 1024     # bytes sin leer por un cliente: si los supera, se l
 MAX_ERRORES = 8             # mensajes inválidos antes de cortar
 MAX_MENSAJES = 30           # ráfaga de mensajes por conexión (se recarga 15 por segundo)
 MAX_FALLOS_IP = 20          # saludos fallidos por IP y por minuto (códigos o tokens)
+MAX_NUEVAS_IP = 40          # conexiones nuevas por IP y por minuto
+MAX_SALAS_IP = 3            # salas sin terminar creadas desde una misma IP
+ESPERA_SALA = 15 * 60.0     # servidor dedicado: una sala sin rival vence a los 15 minutos
+INACTIVIDAD_SALA = 20 * 60.0    # una partida sin ninguna jugada este tiempo se cierra
+VIDA_SALA = 6 * 3600.0      # ninguna sala dura más que esto
+BARRIDO = 15.0              # cada cuánto se revisan vencimientos y se limpian contadores
+_DEFECTO = object()
 
 
 class Conexion:
@@ -122,6 +132,8 @@ class Sala:
         self.rng = rng if rng is not None else random.Random(secrets.randbits(64))
         self.asientos = {}
         self.estado = "esperando"   # esperando, jugando, entre_manos, terminada
+        self.creada = self.actividad = servidor.loop.time() if servidor.loop else 0.0
+        self.ip = ""                # la del que la creó (límite de salas por IP)
         self.mesa = None
         self._pausa = None
         self._fin_pausa = None
@@ -140,11 +152,26 @@ class Sala:
         a = self.asientos.get(q)
         return a.nombre if a else ""
 
+    def tocar(self):
+        """Hubo actividad de los jugadores (la sala no está abandonada)."""
+        self.actividad = self._loop().time()
+
+    def vencer(self, codigo):
+        """Cierra la sala avisando por qué (sala_vencida, sala_inactiva)."""
+        if self.estado == "terminada":
+            return
+        log.info("sala %s: se cierra (%s)", self.codigo, codigo)
+        for q in self.asientos:
+            self.enviar(q, {"t": "error", "codigo": codigo})
+            self.enviar(q, {"t": "cerrando"})
+        self._terminar(0.5)
+
     # --- entrar y empezar ---
     def sentar(self, nombre, con):
         q = "J" if "J" not in self.asientos else "C"
         a = self.asientos[q] = Asiento(nombre, con)
         con.sala, con.q = self, q
+        self.tocar()
         if len(self.asientos) == 2:
             self.estado = "jugando"         # ya no se anuncia en la red
         self.servidor._actualizar_anuncio()     # antes de contestar: sin carreras
@@ -206,6 +233,7 @@ class Sala:
             self.enviar(q, {"t": "error", "codigo": "accion_invalida"})
             self.reenviar(q)
             return
+        self.tocar()
         self.mesa.aplicar(q, a)
         if self.mesa.m.terminada:
             self._fin_mano()
@@ -225,6 +253,7 @@ class Sala:
     def listo(self, q):
         if self.estado != "entre_manos":
             return
+        self.tocar()
         self.asientos[q].listo = True
         if all(a.listo for a in self.asientos.values()):
             self._siguiente_mano()
@@ -309,7 +338,10 @@ class Servidor:
                  rng=None, anunciar=False, puerto_anuncio=red.PUERTO_DESCUBRIR,
                  pausa_mano=PAUSA_MANO, plazo_reconexion=red.PLAZO_RECONEXION,
                  espera_hola=ESPERA_HOLA, silencio_max=SILENCIO_MAX,
-                 max_conexiones=MAX_CONEXIONES, max_por_ip=MAX_POR_IP, max_salas=MAX_SALAS):
+                 max_conexiones=MAX_CONEXIONES, max_por_ip=MAX_POR_IP, max_salas=MAX_SALAS,
+                 max_salas_ip=MAX_SALAS_IP, max_nuevas_ip=MAX_NUEVAS_IP,
+                 espera_sala=_DEFECTO, inactividad_sala=INACTIVIDAD_SALA, vida_sala=VIDA_SALA,
+                 lista_publica=False, barrido=BARRIDO):
         self.host = host
         self.puerto = puerto
         self.sala_unica = sala_unica
@@ -322,6 +354,17 @@ class Servidor:
         self.max_conexiones = max_conexiones
         self.max_por_ip = max_por_ip
         self.max_salas = max_salas
+        self.max_salas_ip = max_salas_ip
+        self.max_nuevas_ip = max_nuevas_ip
+        # en autohost el que hostea espera mirando su pantalla: la sala no vence sola
+        self.espera_sala = (None if sala_unica else ESPERA_SALA) if espera_sala is _DEFECTO \
+            else espera_sala
+        self.inactividad_sala = inactividad_sala
+        self.vida_sala = vida_sala
+        self.lista_publica = lista_publica
+        self.barrido = barrido
+        self._barrendero = None
+        self._nuevas = collections.defaultdict(collections.deque)
         self.salas = {}
         self.conexiones = set()
         self.por_ip = collections.Counter()
@@ -341,7 +384,10 @@ class Servidor:
         self._server = await asyncio.start_server(self._atender, self.host, self.puerto,
                                                   limit=red.MAX_LINEA_CLIENTE)
         self.puerto = self._server.sockets[0].getsockname()[1]
-        log.info("escuchando en %s:%d", self.host, self.puerto)
+        log.info("escuchando en %s:%d (%s)", self.host, self.puerto,
+                 "sala única" if self.sala_unica else f"hasta {self.max_salas} salas")
+        if self.barrido:
+            self._barrendero = self.loop.create_task(self._barrer_siempre())
         if self._anunciar:
             ips = red.ips_locales()
             self.ip_principal = ips[0] if ips else ""
@@ -353,6 +399,9 @@ class Servidor:
         return self.puerto
 
     async def detener(self):
+        if self._barrendero is not None:
+            self._barrendero.cancel()
+            self._barrendero = None
         if self.anunciador is not None:
             self.anunciador.detener()
             self.anunciador = None
@@ -373,7 +422,47 @@ class Servidor:
                 pass
             self._server = None
 
+    # --- vencimientos ---
+    async def _barrer_siempre(self):
+        while True:
+            await asyncio.sleep(self.barrido)
+            try:
+                self.barrer()
+            except Exception:       # noqa: BLE001 - el barrendero nunca tira el servidor
+                log.exception("error revisando las salas")
+
+    def barrer(self, ahora=None):
+        """Cierra las salas vencidas o abandonadas y olvida contadores viejos por IP."""
+        ahora = self.loop.time() if ahora is None else ahora
+        for sala in list(self.salas.values()):
+            if sala.estado == "terminada":
+                continue
+            if sala.estado == "esperando":
+                if self.espera_sala is not None and ahora - sala.creada > self.espera_sala:
+                    sala.vencer("sala_vencida")
+            elif self.inactividad_sala is not None and ahora - sala.actividad > self.inactividad_sala:
+                sala.vencer("sala_inactiva")
+            elif self.vida_sala is not None and ahora - sala.creada > self.vida_sala:
+                sala.vencer("sala_inactiva")
+        mono = time.monotonic()
+        for tabla in (self._fallos, self._nuevas):
+            for ip in list(tabla):
+                d = tabla[ip]
+                while d and mono - d[0] > 60:
+                    d.popleft()
+                if not d:
+                    del tabla[ip]
+
     # --- salas ---
+    def info(self):
+        """Lo que contesta a una consulta: qué servidor es y (si es pública) la lista."""
+        r = {"t": "info", "v": red.VERSION, "dedicado": not self.sala_unica,
+             "lleno": len(self.salas) >= self.max_salas}
+        if self.lista_publica:
+            r["lista"] = [{"sala": s.codigo, "nombre": s.nombre("J")}
+                          for s in self.salas.values() if s.estado == "esperando"][:red.MAX_LISTA]
+        return r
+
     def _codigo_nuevo(self):
         while True:
             c = "".join(secrets.choice(ALFABETO_SALA) for _ in range(LARGO_SALA))
@@ -416,9 +505,20 @@ class Servidor:
         ahora = time.monotonic()
         return bool(d) and len([t for t in d if ahora - t <= 60]) > MAX_FALLOS_IP
 
+    def _demasiadas_nuevas(self, ip):
+        ahora = time.monotonic()
+        d = self._nuevas[ip]
+        while d and ahora - d[0] > 60:
+            d.popleft()
+        d.append(ahora)
+        return len(d) > self.max_nuevas_ip
+
     async def _atender(self, reader, writer):
         con = Conexion(reader, writer)
         self.conexiones_vistas += 1
+        if self._demasiadas_nuevas(con.ip):
+            con.cerrar()        # sin contestar: ni siquiera vale la pena
+            return
         if len(self.conexiones) >= self.max_conexiones or self.por_ip[con.ip] >= self.max_por_ip:
             con.error("lleno")
             con.cerrar()
@@ -510,10 +610,15 @@ class Servidor:
             con.error("falta_hola")
             return False
         if msg["v"] != red.VERSION:
+            log.info("%s: cliente de la versión %s (este servidor: %d)", con.ip, msg["v"],
+                     red.VERSION)
             con.enviar({"t": "error", "codigo": "version", "esperada": red.VERSION})
             return False
         if self._bloqueada(con.ip):
             con.error("muchos_intentos")
+            return False
+        if t == "hola" and msg["consulta"]:
+            con.enviar(self.info())
             return False
         if t == "volver":
             sala = self.salas.get(msg["sala"])
@@ -536,16 +641,22 @@ class Servidor:
             if len(self.salas) >= self.max_salas:
                 con.error("lleno")
                 return False
+            if not self.sala_unica and self.max_salas_ip is not None and sum(
+                    1 for s in self.salas.values()
+                    if s.ip == con.ip and s.estado != "terminada") >= self.max_salas_ip:
+                con.error("muchas_salas")
+                return False
             sala = Sala(self, self._codigo_nuevo(), self.meta, self.rng)
+            sala.ip = con.ip
             self.salas[sala.codigo] = sala
+            log.info("sala %s creada desde %s (%d abiertas)", sala.codigo, con.ip, len(self.salas))
             sala.sentar(nombre, con)
-            log.info("sala %s creada", sala.codigo)
             return True
         if msg["sala"]:
             sala = self.salas.get(msg["sala"])
-            if sala is None:
+            if sala is None or (sala.estado == "terminada" and not self.sala_unica):
                 self._fallo(con.ip)
-                con.error("sala_inexistente")
+                con.error("sala_inexistente" if self.sala_unica else "sala_codigo")
                 return False
         elif self.sala_unica:
             sala = self.sala_esperando()
@@ -635,7 +746,11 @@ class ServidorEnHilo:
 
 async def _servir(args):
     servidor = Servidor(host=args.host, puerto=args.puerto, meta=args.meta,
-                        sala_unica=args.sala_unica, anunciar=args.anunciar)
+                        sala_unica=args.sala_unica, anunciar=args.anunciar,
+                        max_salas=args.max_salas, max_conexiones=args.max_conexiones,
+                        max_por_ip=args.max_por_ip, max_salas_ip=args.max_salas_ip,
+                        espera_sala=None if args.sala_unica else args.espera_sala * 60,
+                        lista_publica=args.lista)
     await servidor.iniciar()
     try:
         await asyncio.Event().wait()
@@ -643,19 +758,71 @@ async def _servir(args):
         await servidor.detener()
 
 
+def chequear(host, puerto, espera=3.0):
+    """Para el healthcheck de Docker: 0 si el servidor contesta una consulta, 1 si no."""
+    try:
+        info = red.consultar_servidor(host, puerto, espera)
+    except red.ErrorConexion as e:
+        print(f"sin respuesta: {e.codigo}", file=sys.stderr)
+        return 1
+    print("ok" + (" (lleno)" if info["lleno"] else ""))
+    return 0
+
+
+def _positivo(texto):
+    n = int(texto)
+    if n < 1:
+        raise argparse.ArgumentTypeError("tiene que ser 1 o más")
+    return n
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Servidor del truco en red (sin pantalla).")
+    ap = argparse.ArgumentParser(
+        description="Servidor del truco en red (sin pantalla). Por defecto es un servidor "
+                    "dedicado: cada sala tiene un código de 6 letras que el que la crea le "
+                    "dicta al rival. Sin TLS: no lo expongas a internet sin protegerlo.")
     ap.add_argument("--host", default="0.0.0.0", help="dirección donde escuchar (por defecto todas)")
     ap.add_argument("--puerto", type=int, default=red.PUERTO, help=f"puerto TCP (por defecto {red.PUERTO})")
     ap.add_argument("--a", dest="meta", type=int, choices=[15, 30], default=META,
                     help="a cuántos puntos son los partidos")
+    ap.add_argument("--max-salas", type=_positivo, default=MAX_SALAS,
+                    help=f"salas abiertas a la vez (por defecto {MAX_SALAS})")
+    ap.add_argument("--max-conexiones", type=_positivo,
+                    help="conexiones a la vez (por defecto 2 por sala + 16)")
+    ap.add_argument("--max-por-ip", type=_positivo, default=MAX_POR_IP,
+                    help=f"conexiones a la vez desde una misma IP (por defecto {MAX_POR_IP})")
+    ap.add_argument("--max-salas-ip", type=_positivo, default=MAX_SALAS_IP,
+                    help=f"salas abiertas creadas desde una misma IP (por defecto {MAX_SALAS_IP})")
+    ap.add_argument("--espera-sala", type=_positivo, default=int(ESPERA_SALA // 60), metavar="MIN",
+                    help="minutos que una sala espera rival antes de vencer "
+                         f"(por defecto {int(ESPERA_SALA // 60)})")
+    ap.add_argument("--lista", action="store_true",
+                    help="mostrar las salas que esperan rival a quien consulte (por defecto "
+                         "no: solo se entra con el código)")
     ap.add_argument("--sala-unica", action="store_true",
                     help="una sola sala, sin código (como al hostear desde el juego)")
     ap.add_argument("--anunciar", action="store_true",
                     help="contestar las búsquedas de la red local (UDP %d)" % red.PUERTO_DESCUBRIR)
-    ap.add_argument("--log", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    ap.add_argument("--log", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+                    help="nivel del registro (va a la salida de errores)")
+    ap.add_argument("--log-archivo", metavar="RUTA", help="escribir el registro en este archivo")
+    ap.add_argument("--chequear", action="store_true",
+                    help="no servir: consultar al servidor de --host/--puerto y salir con 0 si "
+                         "contesta (healthcheck)")
     args = ap.parse_args(argv)
-    logging.basicConfig(level=args.log, format="%(asctime)s %(levelname)s %(message)s")
+    if not 1 <= args.puerto <= 65535:
+        ap.error("--puerto va de 1 a 65535")
+    if args.chequear:
+        host = "127.0.0.1" if args.host in ("", "0.0.0.0", "::") else args.host
+        return chequear(host, args.puerto)
+    if args.max_conexiones is None:
+        args.max_conexiones = 2 * args.max_salas + 16
+    if args.log_archivo:        # (basicConfig recién acepta encoding desde 3.9)
+        manejador = logging.FileHandler(args.log_archivo, encoding="utf-8")
+    else:
+        manejador = logging.StreamHandler()
+    logging.basicConfig(level=args.log, format="%(asctime)s %(levelname)s %(message)s",
+                        handlers=[manejador])
     try:
         asyncio.run(_servir(args))
     except KeyboardInterrupt:
@@ -666,5 +833,14 @@ def main(argv=None):
     return 0
 
 
+def _al_terminar(signum, frame):
+    raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
+    import signal
+    try:
+        signal.signal(signal.SIGTERM, _al_terminar)     # docker stop: cerrar prolijo
+    except (AttributeError, ValueError, OSError):
+        pass
     sys.exit(main())

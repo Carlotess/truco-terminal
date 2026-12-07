@@ -1,0 +1,33 @@
+# Servidor dedicado del truco.  docker compose up -d   ·   docker compose logs -f
+# Sin TLS: pensado para la red local o una VPN (Tailscale/ZeroTier). No lo publiques en
+# internet sin revisarlo antes (ver README, «Servidor dedicado»).
+services:
+  truco:
+    build: .
+    image: truco-servidor:local
+    container_name: truco-servidor
+    command: ["--host", "0.0.0.0", "--puerto", "4747",
+              "--max-salas", "${TRUCO_MAX_SALAS:-50}",
+              "--espera-sala", "${TRUCO_ESPERA_SALA:-15}",
+              "--log", "${TRUCO_LOG:-INFO}"]
+    ports:
+      # TRUCO_IP=192.168.1.10 escucha solo en esa IP del equipo (por defecto, en todas)
+      - "${TRUCO_IP:-0.0.0.0}:${TRUCO_PUERTO:-4747}:4747/tcp"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    ulimits:
+      nofile: {soft: 1024, hard: 1024}
+    healthcheck:
+      test: ["CMD", "python3", "truco_servidor.py", "--chequear"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "3"}

@@ -2072,6 +2072,7 @@ class PartidaRed:
         self.rival_fuera = False    # el rival se desconectó y se lo espera
         self.reconectando = None    # número de intento, mientras se reconecta
         self.aviso_temporal = ("", 0.0)
+        self.cierre = None          # por qué cerró la sala el servidor (si lo dijo)
 
     # --- mensajes ---
     def _avisar(self, texto, segundos=4.0):
@@ -2112,6 +2113,8 @@ class PartidaRed:
         if t == "error":
             if m["codigo"] in ("viejo", "accion_invalida", "fuera_de_tiempo"):
                 self._avisar("Esa jugada ya no valía: elegí de nuevo.")
+            elif m["codigo"] in ("sala_inactiva", "sala_vencida"):
+                self.cierre = m["codigo"]
             return True
         return t in ("cerrando", "bienvenida")
 
@@ -2232,7 +2235,7 @@ class PartidaRed:
                 return "se_fue", puntos
             elif t == "_red" and m["estado"] == "perdida":
                 motivo = m.get("motivo")
-                texto = {"cerrando": "La sala se cerró.",
+                texto = red.texto_error(self.cierre) if self.cierre else {"cerrando": "La sala se cerró.",
                          "rechazada": "La sala ya no existe (¿el que hostea cerró el juego?).",
                          "sin_respuesta": "No se pudo volver a conectar con la sala."}.get(
                              motivo, "Se perdió la conexión con la sala.")
@@ -2271,9 +2274,10 @@ def leer_config(ruta=None):
     nombre = red.limpiar_nombre(datos.get("nombre"))
     if nombre:
         cfg["nombre"] = nombre
-    ultima = datos.get("ultima_direccion")
-    if isinstance(ultima, str) and len(ultima) <= 260:
-        cfg["ultima_direccion"] = red.limpiar_texto(ultima, 260)
+    for clave in ("ultima_direccion", "ultimo_servidor"):
+        ultima = datos.get(clave)
+        if isinstance(ultima, str) and len(ultima) <= 260:
+            cfg[clave] = red.limpiar_texto(ultima, 260)
     return cfg
 
 
@@ -2297,7 +2301,7 @@ MENU = (
     ("cpu", "Jugar contra la CPU", True),
     ("hostear", "Hostear una sala", True),
     ("unirse", "Unirse a una sala", True),
-    ("servidor", "Buscar un servidor", False),    # etapa del servidor dedicado
+    ("servidor", "Buscar un servidor", True),
 )
 
 
@@ -2408,9 +2412,9 @@ def cuerpo_menu(elegido, nombre, aviso="", ancho=46):
 
 
 def menu_inicial(pantalla, cfg, aviso=""):
-    """El menú inicial. Devuelve "cpu", "hostear", "unirse" o None (salir)."""
+    """El menú inicial. Devuelve "cpu", "hostear", "unirse", "servidor" o None (salir)."""
     elegido = 0
-    pie = "↑↓ elegir   Enter aceptar   1-3 directo   N nombre   Q salir"
+    pie = "↑↓ elegir   Enter aceptar   1-4 directo   N nombre   Q salir"
     while True:
         pantalla.dibujar("MENÚ", cuerpo_menu(elegido, cfg.get("nombre", ""), aviso), pie)
         tecla = pantalla.t.leer_tecla(flechas=True)
@@ -2423,7 +2427,7 @@ def menu_inicial(pantalla, cfg, aviso=""):
             clave, texto, activa = MENU[i]
             if activa:
                 return clave
-            aviso = "Llega con el servidor dedicado (próxima etapa)."
+            aviso = "Todavía no está disponible."
         elif tecla == "N":
             nombre = pedir_nombre(pantalla, cfg, forzar=True)
             if nombre:
@@ -2433,18 +2437,19 @@ def menu_inicial(pantalla, cfg, aviso=""):
 
 
 def pedir_texto(pantalla, titulo, pregunta, ayuda, inicial="", maximo=red.MAX_NOMBRE,
-                limpiar=red.limpiar_nombre, error_vacio="Escribí algo."):
-    """Una línea de texto (nombre o dirección). Devuelve el texto limpio o None (Esc)."""
+                limpiar=red.limpiar_nombre, error_vacio="Escribí algo.", aviso=""):
+    """Una línea de texto (nombre o dirección). Devuelve el texto limpio o None (Esc).
+    `aviso` se muestra como error al empezar (por ejemplo, por qué falló la anterior)."""
     texto = inicial
-    error = ""
+    error = aviso
     ancho = 46
     while True:
         caja = rellenar(" " + texto + FG_GOLD + "▏" + RESET + FG_TINTA, ancho - 2)
         cuerpo = [_centrado(pregunta, ancho, FG_GOLD + BOLD), _centrado(ayuda, ancho, FG_TENUE), "",
                   FG_MARCO + "╭" + "─" * (ancho - 2) + "╮" + RESET,
                   FG_MARCO + "│" + RESET + BG_CARD + FG_TINTA + BOLD + caja + RESET + FG_MARCO + "│" + RESET,
-                  FG_MARCO + "╰" + "─" * (ancho - 2) + "╯" + RESET, "",
-                  _centrado(error, ancho, FG_RED + BOLD) if error else ""]
+                  FG_MARCO + "╰" + "─" * (ancho - 2) + "╯" + RESET, ""]
+        cuerpo += [_centrado(l, ancho, FG_RED + BOLD) for l in textwrap.wrap(error, ancho)[:3]] or [""]
         pantalla.dibujar(titulo, cuerpo, "Enter aceptar   Esc volver", cartas=True)
         tecla = pantalla.t.leer_tecla(flechas=True, crudo=True)
         if tecla == ESC:
@@ -2638,7 +2643,7 @@ class Buscador:
 
 
 def conectar_y_jugar(terminal, pantalla, cfg, nombre, host, puerto, sala=None, voces=None,
-                     motor=None, efectos=None):
+                     motor=None, efectos=None, recordar="ultima_direccion"):
     """Entra a la sala de `host:puerto` y juega. Devuelve (texto para el menú, jugó)."""
     pantalla.dibujar("UNIRSE", [_centrado(f"Conectando con {host}:{puerto}…", 50, FG_GOLD + BOLD)],
                      "Ctrl+C salir", cartas=False)
@@ -2648,8 +2653,9 @@ def conectar_y_jugar(terminal, pantalla, cfg, nombre, host, puerto, sala=None, v
     except red.ErrorConexion as e:
         return red.texto_error(e.codigo), False
     try:
-        cfg["ultima_direccion"] = f"{host}:{puerto}"
-        guardar_config(cfg)
+        if recordar:
+            cfg[recordar] = _direccion(host, puerto)
+            guardar_config(cfg)
         rival = None
         fin = time.monotonic() + 15
         while rival is None and time.monotonic() < fin:
@@ -2734,6 +2740,199 @@ def unirse(terminal, pantalla, cfg, args, destino=None, voces=None, motor=None, 
         buscador.detener()
 
 
+def _direccion(host, puerto):
+    host = f"[{host}]" if ":" in host else host
+    return host if puerto == red.PUERTO else f"{host}:{puerto}"
+
+
+def _codigo_grande(codigo, ancho):
+    """El código de la sala en una caja, con las letras separadas (para dictarlo)."""
+    letras = "  ".join(red.mostrar_codigo(codigo)).replace("     ", "   ")
+    w = len(letras) + 6
+    marco = FG_MARCO + "╭" + "─" * (w - 2) + "╮" + RESET, FG_MARCO + "╰" + "─" * (w - 2) + "╯" + RESET
+    medio = (FG_MARCO + "│" + RESET + BG_CARD + FG_TINTA + BOLD + "  " + letras + "  " + RESET
+             + FG_MARCO + "│" + RESET)
+    pad = " " * max(0, (ancho - w) // 2)
+    return [pad + marco[0], pad + medio, pad + marco[1]]
+
+
+def esperar_rival_servidor(pantalla, cliente, nombre, direccion):
+    """Sala creada en un servidor: muestra el código hasta que entra el rival. Devuelve su
+    nombre, None si se cancela (Esc) o lanza ErrorConexion si la sala vence o se corta."""
+    codigo = cliente.sala
+    dibujado = None
+    while True:
+        while True:
+            m = cliente.recibir()
+            if m is None:
+                break
+            if m["t"] == "sala" and m["estado"] == "lista":
+                return m["rival"] or "Rival"
+            if m["t"] == "error" and m["codigo"] in ("sala_vencida", "sala_inactiva"):
+                raise red.ErrorConexion(m["codigo"])
+            if m["t"] == "_red" and m["estado"] == "perdida":
+                raise red.ErrorConexion("cerrada")
+        ancho = 60
+        cuerpo = [_centrado(f"Sala de {nombre} creada: esperando rival…", ancho, FG_GOLD + BOLD), "",
+                  _centrado("Código de la sala", ancho, FG_WHITE + BOLD)]
+        cuerpo += _codigo_grande(codigo, ancho)
+        cuerpo += ["", _centrado("Dictáselo a tu rival. En su juego:", ancho),
+                   _centrado("4 Buscar un servidor → " + direccion, ancho, FG_CYAN + BOLD),
+                   _centrado("→ [U] Unirse con código", ancho, FG_CYAN + BOLD), "",
+                   _centrado("Si nadie entra en un rato, la sala vence.", ancho, FG_TENUE)]
+        clave = pantalla.t.tamano()
+        if clave != dibujado:
+            pantalla.dibujar("SALA EN EL SERVIDOR", cuerpo, "Esc cancelar", cartas=True)
+            dibujado = clave
+        tecla = pantalla.t.leer_tecla(espera=1.0, flechas=True)
+        if tecla in (ESC, "Q"):
+            return None
+        if tecla == REDIBUJAR:
+            dibujado = None
+
+
+def crear_en_servidor(terminal, pantalla, nombre, host, puerto, voces=None, motor=None,
+                      efectos=None):
+    """Crea una sala en el servidor, espera al rival y juega. Devuelve (aviso, jugó)."""
+    direccion = _direccion(host, puerto)
+    pantalla.dibujar("SERVIDOR", [_centrado(f"Creando la sala en {direccion}…", 50, FG_GOLD + BOLD)],
+                     "Ctrl+C salir", cartas=False)
+    cliente = red.ClienteRed(host, puerto, nombre, crear=True, al_llegar=terminal.despertar)
+    try:
+        cliente.conectar(espera=6.0)
+    except red.ErrorConexion as e:
+        return red.texto_error(e.codigo), False
+    try:
+        rival = esperar_rival_servidor(pantalla, cliente, nombre, direccion)
+        if rival is None:
+            return "Cerraste la sala.", False
+        motivo, puntos = PartidaRed(terminal, cliente, rival, voces, motor, efectos).jugar()
+        return _resumen(motivo, puntos, rival), True
+    except red.ErrorConexion as e:
+        return red.texto_error(e.codigo), False
+    finally:
+        cliente.cerrar(chau=True)
+
+
+def _consultar(pantalla, host, puerto):
+    """El "info" del servidor, o un texto de error."""
+    pantalla.dibujar("SERVIDOR", [_centrado(f"Conectando con {_direccion(host, puerto)}…", 50,
+                                            FG_GOLD + BOLD)], "Ctrl+C salir", cartas=False)
+    try:
+        info = red.consultar_servidor(host, puerto, espera=6.0)
+    except red.ErrorConexion as e:
+        return red.texto_error(e.codigo)
+    if not info["dedicado"]:
+        return red.texto_error("no_dedicado")
+    return info
+
+
+def buscar_servidor(terminal, pantalla, cfg, args, destino=None, voces=None, motor=None,
+                    efectos=None):
+    """Opción 4: pide la dirección de un servidor dedicado (recuerda la última) y ahí crea
+    una sala con código o entra a una escribiendo el código."""
+    nombre = args.nombre or pedir_nombre(pantalla, cfg)
+    if not nombre:
+        return ""
+    jugar = dict(voces=voces, motor=motor, efectos=efectos)
+    aviso = ""
+    while True:
+        # 1) la dirección del servidor
+        if destino:
+            texto, destino = destino, None
+        else:
+            texto = pedir_texto(pantalla, "BUSCAR UN SERVIDOR", "Dirección del servidor",
+                                f"IP o nombre, y el puerto si no es {red.PUERTO}",
+                                cfg.get("ultimo_servidor", ""), maximo=60,
+                                limpiar=lambda x: red.limpiar_texto(x, 60), aviso=aviso)
+            if not texto:
+                return ""
+        try:
+            host, puerto = red.separar_direccion(texto, red.PUERTO)
+        except red.ErrorConexion as e:
+            aviso = red.texto_error(e.codigo)
+            continue
+        info = _consultar(pantalla, host, puerto)
+        if isinstance(info, str):
+            aviso = info
+            continue
+        cfg["ultimo_servidor"] = _direccion(host, puerto)
+        guardar_config(cfg)
+        # 2) crear o unirse
+        resultado = sala_en_servidor(terminal, pantalla, nombre, host, puerto, info, **jugar)
+        if resultado is not None:
+            return resultado
+        aviso = ""
+
+
+def sala_en_servidor(terminal, pantalla, nombre, host, puerto, info, voces=None, motor=None,
+                     efectos=None):
+    """Pantalla del servidor ya conectado: [C] crear sala, [U] unirse con código o (si el
+    servidor la muestra) elegir de la lista. Devuelve el aviso para el menú, o None para
+    volver a pedir la dirección."""
+    jugar = dict(voces=voces, motor=motor, efectos=efectos)
+    direccion = _direccion(host, puerto)
+    elegido = 0
+    aviso = ""
+    ancho = 56
+    while True:
+        salas = info["lista"]
+        elegido = min(elegido, max(0, len(salas) - 1))
+        cuerpo = [_centrado(f"Servidor {direccion}", ancho, FG_GOLD + BOLD), "",
+                  _opcion("C  Crear una sala (te da un código)", ancho, activa=True),
+                  _opcion("U  Unirse con un código", ancho, activa=True)]
+        if info["publica"]:
+            cuerpo += ["", _centrado("Salas esperando rival", ancho, FG_CYAN + BOLD)]
+            if salas:
+                for i, s in enumerate(salas):
+                    cuerpo.append(_fila_sala(s, ancho, i == elegido))
+            else:
+                cuerpo.append(_centrado("Ninguna por ahora.", ancho, FG_TENUE))
+        if info["lleno"]:
+            cuerpo += ["", _centrado("El servidor está lleno: no se pueden crear salas.", ancho,
+                                     FG_GOLD + BOLD)]
+        if aviso:
+            cuerpo += [""] + [_centrado(l, ancho, FG_RED + BOLD) for l in textwrap.wrap(aviso, ancho)[:3]]
+        pie = "C crear   U unirse con código   " + (
+            "↑↓ Enter unirse   R actualizar   " if info["publica"] else "") + "Esc volver"
+        pantalla.dibujar("SERVIDOR", cuerpo, pie)
+        tecla = terminal.leer_tecla(flechas=True)
+        if tecla in (ESC, "Q"):
+            return None
+        jugo = False
+        if tecla in ("C", "1"):
+            aviso, jugo = crear_en_servidor(terminal, pantalla, nombre, host, puerto, **jugar)
+        elif tecla in ("U", "2"):
+            codigo = pedir_texto(pantalla, "UNIRSE CON CÓDIGO", "Código de la sala",
+                                 "Las 6 letras y números que te dictaron (ej.: K7Q M2P)",
+                                 maximo=9, limpiar=lambda x: red.normalizar_codigo(x) or "",
+                                 error_vacio=red.texto_error("codigo"))
+            if codigo:
+                aviso, jugo = conectar_y_jugar(terminal, pantalla, None, nombre, host, puerto,
+                                               codigo, recordar=None, **jugar)
+        elif tecla in (ARRIBA, ABAJO) and salas:
+            elegido = (elegido + (-1 if tecla == ARRIBA else 1)) % len(salas)
+        elif tecla == "\n" and salas:
+            aviso, jugo = conectar_y_jugar(terminal, pantalla, None, nombre, host, puerto,
+                                           salas[elegido]["sala"], recordar=None, **jugar)
+        elif tecla != "R":
+            continue
+        if jugo:
+            return aviso
+        nuevo = _consultar(pantalla, host, puerto)      # la lista (y si sigue vivo)
+        if isinstance(nuevo, str):
+            aviso = nuevo
+        else:
+            info = nuevo
+
+
+def _fila_sala(sala, ancho, elegida):
+    cod = red.mostrar_codigo(sala["sala"]) + " "
+    if elegida:
+        return BG_ORO_BARRA + FG_TINTA + BOLD + rellenar(" ▶ " + sala["nombre"], ancho - len(cod)) + cod + RESET
+    return FG_WHITE + BOLD + rellenar("   " + sala["nombre"], ancho - len(cod)) + RESET + FG_TENUE + cod + RESET
+
+
 def correr_menu(terminal, motor, voces, efectos, args, cfg, inicial=None):
     """El menú y lo que se elija en él, hasta salir. `inicial` saltea el menú la 1ª vez."""
     pantalla = Pantalla(terminal, motor)
@@ -2754,6 +2953,9 @@ def correr_menu(terminal, motor, voces, efectos, args, cfg, inicial=None):
         elif eleccion == "unirse":
             destino, args.unirse = args.unirse, None
             aviso = unirse(terminal, pantalla, cfg, args, destino, voces, motor, efectos)
+        elif eleccion == "servidor":
+            destino, args.servidor = getattr(args, "servidor", None), None
+            aviso = buscar_servidor(terminal, pantalla, cfg, args, destino, voces, motor, efectos)
         pantalla = Pantalla(terminal, motor)
 
 
@@ -2855,6 +3057,8 @@ def main(argv=None):
                       help="hostear una sala en la red local sin pasar por el menú")
     modo.add_argument("--unirse", nargs="?", const="", metavar="IP[:PUERTO]",
                       help="unirse a una sala: con IP, directo; sin IP, la lista de la red local")
+    modo.add_argument("--servidor", nargs="?", const="", metavar="DIRECCION",
+                      help="ir directo a «Buscar un servidor» (con la dirección, la usa)")
     red_args.add_argument("--nombre", help="tu nombre en la mesa (queda guardado)")
     red_args.add_argument("--puerto", type=int, default=red.PUERTO,
                           help=f"puerto de la sala al hostear (por defecto {red.PUERTO})")
@@ -2878,7 +3082,7 @@ def main(argv=None):
         guardar_config(cfg)
     # --semilla y --puntos son de la partida contra la CPU (como antes del menú)
     elegido = ("hostear" if args.crear_sala else "unirse" if args.unirse is not None
-               else "cpu" if (args.cpu or args.semilla is not None or puntos != (0, 0)) else None)
+               else "servidor" if args.servidor is not None else "cpu" if (args.cpu or args.semilla is not None or puntos != (0, 0)) else None)
     reproductor = args.reproductor or "auto"
     if args.probar_voces:
         voces = Voces(reproductor=reproductor, registrar_todo=True)
