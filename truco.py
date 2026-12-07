@@ -2904,7 +2904,7 @@ def sala_en_servidor(terminal, pantalla, nombre, host, puerto, info, voces=None,
             aviso, jugo = crear_en_servidor(terminal, pantalla, nombre, host, puerto, **jugar)
         elif tecla in ("U", "2"):
             codigo = pedir_texto(pantalla, "UNIRSE CON CÓDIGO", "Código de la sala",
-                                 "Las 6 letras y números que te dictaron (ej.: K7Q M2P)",
+                                 "Las 6 letras y números que te dictaron",
                                  maximo=9, limpiar=lambda x: red.normalizar_codigo(x) or "",
                                  error_vacio=red.texto_error("codigo"))
             if codigo:
