@@ -206,7 +206,8 @@ mira el marcador (la canta si ganarla le da el partido o si el rival está por g
 
 | Archivo | Qué es |
 |---|---|
-| `truco.py` | Juego: reglas (`ManoTruco`), CPU, tablero, teclado, voces y efectos |
+| `truco.py` | Juego en la terminal: tablero, teclado, voces, efectos y `JugadorLocal` |
+| `truco_motor.py` | Motor sin pantalla: reglas (`ManoTruco`), CPU, eventos, `vista_para` y `Mesa` |
 | `anotador.py` | Anotador de fósforos: panel lateral y versión compacta |
 | `cartas_imagen.py` | Cartas y fósforos como imagen (kitty y Sixel), bloques y detección de la terminal |
 | `tests/` | Tests con `unittest` |

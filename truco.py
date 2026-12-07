@@ -10,6 +10,15 @@ import time
 import unicodedata
 
 import anotador
+# Las reglas, la IA y la mesa viven en truco_motor (sin pantalla ni audio). Se reexportan
+# acá los nombres que usan la pantalla, los tests y las herramientas.
+from truco_motor import (  # noqa: F401
+    CANTO_ENVIDO, CANTO_SUBIR, CANTO_TRUCO, CANTOS_ENVIDO, FRASES, JERARQUIA, META,
+    NOMBRE_ENVIDO, NOMBRE_NIVEL, NUMEROS, NUMEROS_TEXTO, OTRO, PALOS, QUIEN, VALOR_ENVIDO,
+    VOZ_SUBIR, VOZ_TRUCO, AccionInvalida, Carta, Evento, Jugador, JugadorCPU, ManoTruco,
+    ManoVista, Mesa, Partida, calcular_envido, crear_mazo, decidir_cpu, ganador_de_mano,
+    puntos_envido, subidas_envido, texto_evento, valor_falta,
+)
 
 try:
     import cartas_imagen
@@ -89,55 +98,6 @@ def recortar(texto, ancho):
             break
         salida += ch
     return salida + "…"
-
-
-# ==========================================
-# REGLAS Y BARAJA ESPAÑOLA (40 CARTAS)
-# ==========================================
-PALOS = ["Espadas", "Bastos", "Oros", "Copas"]
-NUMEROS = [1, 2, 3, 4, 5, 6, 7, 10, 11, 12]
-
-JERARQUIA = {
-    (1, "Espadas"): 14,
-    (1, "Bastos"): 13,
-    (7, "Espadas"): 12,
-    (7, "Oros"): 11,
-    (3, "Espadas"): 10, (3, "Bastos"): 10, (3, "Oros"): 10, (3, "Copas"): 10,
-    (2, "Espadas"): 9,  (2, "Bastos"): 9,  (2, "Oros"): 9,  (2, "Copas"): 9,
-    (1, "Oros"): 8,     (1, "Copas"): 8,
-    (12, "Espadas"): 7, (12, "Bastos"): 7, (12, "Oros"): 7, (12, "Copas"): 7,
-    (11, "Espadas"): 6, (11, "Bastos"): 6, (11, "Oros"): 6, (11, "Copas"): 6,
-    (10, "Espadas"): 5, (10, "Bastos"): 5, (10, "Oros"): 5, (10, "Copas"): 5,
-    (7, "Bastos"): 4,   (7, "Copas"): 4,
-    (6, "Espadas"): 3,  (6, "Bastos"): 3,  (6, "Oros"): 3,  (6, "Copas"): 3,
-    (5, "Espadas"): 2,  (5, "Bastos"): 2,  (5, "Oros"): 2,  (5, "Copas"): 2,
-    (4, "Espadas"): 1,  (4, "Bastos"): 1,  (4, "Oros"): 1,  (4, "Copas"): 1,
-}
-
-
-class Carta:
-    def __init__(self, numero, palo):
-        self.numero = numero
-        self.palo = palo
-        self.poder = JERARQUIA[(numero, palo)]
-        self.valor_envido = 0 if numero >= 10 else numero
-
-    def nombre_corto(self):
-        if self.numero == 1:
-            return f"Ancho de {self.palo}"
-        elif self.numero == 10:
-            return f"Sota de {self.palo}"
-        elif self.numero == 11:
-            return f"Caballo de {self.palo}"
-        elif self.numero == 12:
-            return f"Rey de {self.palo}"
-        return f"{self.numero} de {self.palo}"
-
-    def __str__(self):
-        return self.nombre_corto()
-
-    def __repr__(self):
-        return f"Carta({self.numero}, {self.palo!r})"
 
 
 # ==========================================
@@ -359,66 +319,10 @@ def carta_texto(carta, cols, filas):
 
 
 # ==========================================
-# LÓGICA DEL JUEGO
-# ==========================================
-def crear_mazo(rng=random):
-    mazo = [Carta(n, p) for p in PALOS for n in NUMEROS]
-    rng.shuffle(mazo)
-    return mazo
-
-
-def calcular_envido(mano):
-    por_palo = {}
-    for c in mano:
-        por_palo.setdefault(c.palo, []).append(c.valor_envido)
-    max_envido = 0
-    for valores in por_palo.values():
-        if len(valores) >= 2:
-            valores.sort(reverse=True)
-            max_envido = max(max_envido, 20 + valores[0] + valores[1])
-        else:
-            max_envido = max(max_envido, valores[0])
-    return max_envido
-
-
-def ganador_de_mano(rondas, mano):
-    """Ganador de la mano según el reglamento del truco argentino.
-
-    rondas: lista con "J" (jugador), "C" (CPU) o "P" (parda) por ronda jugada.
-    mano:   "J" o "C", quien es mano (desempata cuando las tres son pardas).
-    Devuelve "J", "C" o None si la mano sigue.
-
-    - Dos rondas ganadas: gana.
-    - Parda en 1ª: define la 2ª; si también es parda, define la 3ª.
-    - Ganó la 1ª y empata la 2ª: gana el de la 1ª.
-    - 1ª y 2ª repartidas y parda en 3ª: gana el de la 1ª.
-    - Tres pardas: gana el mano.
-    """
-    for quien in ("J", "C"):
-        if rondas.count(quien) >= 2:
-            return quien
-    if len(rondas) >= 2:
-        r1, r2 = rondas[0], rondas[1]
-        if r1 == "P" and r2 != "P":
-            return r2
-        if r1 != "P" and r2 == "P":
-            return r1
-    if len(rondas) >= 3:
-        r1, r3 = rondas[0], rondas[2]
-        if r3 != "P":
-            return r3          # P, P, X
-        if r1 != "P":
-            return r1          # J, C, P  /  C, J, P
-        return mano            # P, P, P
-    return None
-
-
-# ==========================================
 # ESTADO Y DIBUJO DEL TABLERO (MESA 2x3 + SKIN ILUSTRADO)
 # ==========================================
 ANCHO_MAX = 96
 ANCHO_MIN = 66
-META = 30            # partida por defecto: 15 malas y 15 buenas (--a 15 para la corta)
 NOMBRES_APUESTA = {1: "1 pt (Simple)", 2: "2 pts (TRUCO)", 3: "3 pts (RETRUCO)", 4: "4 pts (VALE 4)"}
 
 FG_ORO = "\033[38;5;220m"
@@ -1814,558 +1718,57 @@ class Interfaz:
 
 
 # ==========================================
-# MOTOR DE REGLAS (lógica pura, sin dibujo ni teclado)
-# ==========================================
-# Jugadores: "J" (vos) y "C" (CPU).
-#
-# Reglas implementadas (truco argentino 1 vs 1, sin flor):
-# - La mano alterna en cada reparto. La 1ª ronda la empieza el mano; las siguientes,
-#   el que ganó la ronda anterior; si fue parda, el mano.
-# - Envido: solo en la 1ª ronda, por el jugador al que le toca actuar y antes de haber
-#   jugado su carta, y solo mientras no se haya querido un truco. "El envido está
-#   primero": a quien le cantan truco en la 1ª ronda puede cantar envido (o real o
-#   falta) antes de responder (si todavía no jugó su carta). Cadena: envido (2), envido
-#   envido (4), real envido (3), envido + real (5), envido envido + real (7), y
-#   cualquiera de ellas seguida de falta envido. El que contesta puede querer, no querer
-#   o subir con lo que siga en la cadena. Querido: el mano dice sus puntos primero y el
-#   pie dice los suyos solo si son mejores (si no, "son buenas"); el empate lo gana el
-#   mano. No querido: el que cantó último suma lo acumulado antes de su canto (1 si fue
-#   el primero). Falta envido querida: el ganador suma lo que le falta al que va ganando
-#   el partido para llegar a la meta.
-# - Truco (2) -> retruco (3) -> vale cuatro (4). Cualquiera canta truco; subir solo
-#   puede quien aceptó el canto anterior ("tiene el quiero"), en su turno y en cualquier
-#   ronda. Se puede responder "quiero retruco"/"quiero vale cuatro" directamente (acepta
-#   y sube). No querido: quien cantó suma lo que valía antes del canto (1, 2 o 3).
-# - Irse al mazo: el rival suma lo que vale la mano en ese momento (1 sin truco, o el
-#   truco querido). Si se va en la 1ª ronda con el envido todavía disponible (sin cantar
-#   y sin truco querido), el rival suma además 1 punto por el envido.
-# - La mano termina apenas está decidida, y el partido apenas alguien llega a la meta
-#   (aunque sea por el envido en mitad de una mano).
-OTRO = {"J": "C", "C": "J"}
-QUIEN = {"J": "Vos", "C": "CPU"}
-CANTO_TRUCO = {2: "¡Truco!", 3: "¡Retruco!", 4: "¡Vale cuatro!"}          # en tu turno
-VOZ_TRUCO = {2: "truco", 3: "retruco", 4: "vale_cuatro"}
-CANTO_SUBIR = {3: "¡Quiero retruco!", 4: "¡Quiero vale cuatro!"}        # al contestar
-VOZ_SUBIR = {3: "quiero_retruco", 4: "quiero_vale_cuatro"}
-NOMBRE_NIVEL = {2: "TRUCO", 3: "RETRUCO", 4: "VALE CUATRO"}
-
-# Envido: cada canto de la cadena es también el nombre de la acción y de su voz.
-CANTOS_ENVIDO = ("envido", "real_envido", "falta_envido")
-CANTO_ENVIDO = {"envido": "¡Envido!", "real_envido": "¡Real envido!", "falta_envido": "¡Falta envido!"}
-NOMBRE_ENVIDO = {"envido": "ENVIDO", "real_envido": "REAL ENVIDO", "falta_envido": "FALTA ENVIDO"}
-VALOR_ENVIDO = {"envido": 2, "real_envido": 3}
-
-
-def subidas_envido(cantos):
-    """Qué se puede cantar después de `cantos` (lista ya cantada, quizá vacía).
-    Secuencias válidas: E, EE, R, ER, EER y cualquiera de ellas (o nada) + F."""
-    if "falta_envido" in cantos:
-        return []
-    if "real_envido" in cantos:
-        return ["falta_envido"]
-    if cantos.count("envido") >= 2:
-        return ["real_envido", "falta_envido"]
-    return ["envido", "real_envido", "falta_envido"]
-
-
-def valor_falta(puntos, meta):
-    """Falta envido: lo que le falta al que va ganando el partido para llegar a la meta."""
-    return meta - max(puntos.values())
-
-
-def puntos_envido(cantos, querido, falta):
-    """Puntos que se lleva el ganador del envido (querido) o el último que cantó (no
-    querido). `falta` es lo que vale la falta envido en ese momento."""
-    if querido:
-        if "falta_envido" in cantos:
-            return falta
-        return sum(VALOR_ENVIDO[c] for c in cantos)
-    previos = cantos[:-1]
-    return sum(VALOR_ENVIDO[c] for c in previos) if previos else 1
-
-NUMEROS_TEXTO = {
-    0: "cero", 1: "uno", 2: "dos", 3: "tres", 4: "cuatro", 5: "cinco", 6: "seis",
-    7: "siete", 20: "veinte", 21: "veintiuno", 22: "veintidós", 23: "veintitrés",
-    24: "veinticuatro", 25: "veinticinco", 26: "veintiséis", 27: "veintisiete",
-    28: "veintiocho", 29: "veintinueve", 30: "treinta", 31: "treinta y uno",
-    32: "treinta y dos", 33: "treinta y tres",
-}
-
-
-# Lo que dice cada voz (clave -> texto hablado). tools/generar_voces.py genera
-# assets/voces/<vos|cpu>/<clave>.wav a partir de esta tabla.
-FRASES = {
-    "envido": "¡Envido!",
-    "truco": "¡Truco!",
-    "retruco": "¡Retruco!",
-    "vale_cuatro": "¡Vale cuatro!",
-    "real_envido": "¡Real envido!",
-    "falta_envido": "¡Falta envido!",
-    "quiero_retruco": "¡Quiero retruco!",
-    "quiero_vale_cuatro": "¡Quiero vale cuatro!",
-    "quiero": "¡Quiero!",
-    "no_quiero": "¡No quiero!",
-    "mazo": "Me voy al mazo.",
-    "son_buenas": "Son buenas.",
-}
-for _n, _t in NUMEROS_TEXTO.items():
-    FRASES[f"tengo_{_n}"] = f"Tengo {_t}."
-    FRASES[f"num_{_n}"] = f"¡{_t.capitalize()} son mejores!"
-
-
-class Evento:
-    """Algo que pasó en la mano: texto para la barra y, si corresponde, una voz."""
-
-    def __init__(self, quien, texto, voz=None, carta=False):
-        self.carta = carta      # True: una carta llegó a la mesa
-        self.quien = quien      # "J", "C" o None (anuncio del juego)
-        self.texto = texto
-        self.voz = voz          # clave del audio en assets/voces/<voz>/<clave>.wav
-
-    def __repr__(self):
-        return f"Evento({self.quien!r}, {self.texto!r}, {self.voz!r})"
-
-
-class Partida:
-    def __init__(self, meta=META):
-        self.meta = meta
-        self.puntos = {"J": 0, "C": 0}
-
-    def terminada(self):
-        return max(self.puntos.values()) >= self.meta
-
-    def ganador(self):
-        if not self.terminada():
-            return None
-        return "J" if self.puntos["J"] >= self.meta else "C"
-
-
-class AccionInvalida(Exception):
-    pass
-
-
-class ManoTruco:
-    """Una mano (un reparto) de truco. Toda la lógica de reglas vive acá."""
-
-    def __init__(self, partida, mano, cartas_j, cartas_c):
-        self.partida = partida
-        self.mano = mano
-        self.cartas = {"J": list(cartas_j), "C": list(cartas_c)}
-        self.envido_pts = {q: calcular_envido(self.cartas[q]) for q in "JC"}
-        self.bazas = [{}]               # cartas jugadas por ronda: [{"J": c, "C": c}, ...]
-        self.rondas = []                # resultado por ronda: "J", "C" o "P"
-        self.turno = mano
-        self.nivel = 1                  # lo que vale la mano (truco querido)
-        self.quiero_de = None           # quien puede subir el truco
-        self.truco_pendiente = None     # (cantor, nivel propuesto)
-        self.envido = "libre"           # "libre", "pendiente" o "cerrado"
-        self.envido_cantor = None       # el último que cantó en la cadena del envido
-        self.envido_cantos = []         # ej. ["envido", "real_envido"]
-        self.terminada = False
-        self.ganador = None             # ganador de la mano (None si cortó el partido)
-        self.eventos = []
-
-    # ---------- consultas ----------
-    @property
-    def ronda(self):
-        return len(self.bazas)
-
-    def jugo_en_ronda(self, q):
-        return q in self.bazas[-1]
-
-    def quien_actua(self):
-        if self.terminada:
-            return None
-        if self.envido == "pendiente":
-            return OTRO[self.envido_cantor]
-        if self.truco_pendiente:
-            return OTRO[self.truco_pendiente[0]]
-        return self.turno
-
-    def puede_envido(self, q):
-        return (self.quien_actua() == q and self.envido == "libre" and self.ronda == 1
-                and not self.jugo_en_ronda(q) and self.nivel == 1)
-
-    def cantos_envido(self, q):
-        """Cantos del envido que `q` puede hacer ahora (para empezar o para subir)."""
-        if self.quien_actua() != q:
-            return []
-        if self.envido == "pendiente":
-            return subidas_envido(self.envido_cantos)
-        if self.puede_envido(q):
-            return subidas_envido([])
-        return []
-
-    def puede_truco(self, q):
-        return (self.quien_actua() == q and self.truco_pendiente is None
-                and self.envido != "pendiente" and self.nivel < 4
-                and self.quiero_de in (None, q))
-
-    def acciones(self, q):
-        """Acciones legales de `q` ahora: "jugar:i", "envido", "real_envido",
-        "falta_envido", "truco", "mazo", "quiero", "no_quiero", "subir" (truco)."""
-        if self.quien_actua() != q:
-            return []
-        if self.envido == "pendiente":
-            return ["quiero", "no_quiero"] + self.cantos_envido(q)
-        if self.truco_pendiente:
-            acc = ["quiero", "no_quiero"]
-            if self.truco_pendiente[1] < 4:
-                acc.append("subir")
-            return acc + self.cantos_envido(q)      # "el envido está primero"
-        acc = [f"jugar:{i}" for i in range(len(self.cartas[q]))]
-        acc += self.cantos_envido(q)
-        if self.puede_truco(q):
-            acc.append("truco")
-        acc.append("mazo")
-        return acc
-
-    # ---------- acciones ----------
-    def accion(self, q, a):
-        if a not in self.acciones(q):
-            raise AccionInvalida(f"{q} no puede '{a}' ahora (válidas: {self.acciones(q)})")
-        if a.startswith("jugar:"):
-            self._jugar(q, int(a.split(":")[1]))
-        elif a in CANTOS_ENVIDO:
-            self.envido, self.envido_cantor = "pendiente", q
-            self.envido_cantos.append(a)
-            self._ev(q, CANTO_ENVIDO[a], a)
-        elif a == "truco":
-            self._cantar_truco(q, self.nivel + 1)
-        elif a == "mazo":
-            self._mazo(q)
-        elif self.envido == "pendiente":
-            self._responder_envido(q, a == "quiero")
-        else:
-            self._responder_truco(q, a)
-
-    def _ev(self, quien, texto, voz=None, carta=False):
-        self.eventos.append(Evento(quien, texto, voz, carta))
-
-    def _sumar(self, q, n):
-        self.partida.puntos[q] += n
-        if self.partida.terminada():
-            self.terminada = True
-            self.truco_pendiente = None
-            return True
-        return False
-
-    def _terminar(self, ganador, puntos):
-        self.ganador = ganador
-        self.terminada = True
-        self.truco_pendiente = None
-        self.partida.puntos[ganador] += puntos
-
-    def _cantar_truco(self, q, nivel, contestando=False):
-        self.truco_pendiente = (q, nivel)
-        if contestando:
-            self._ev(q, CANTO_SUBIR[nivel], VOZ_SUBIR[nivel])
-        else:
-            self._ev(q, CANTO_TRUCO[nivel], VOZ_TRUCO[nivel])
-
-    def _responder_truco(self, q, a):
-        cantor, propuesto = self.truco_pendiente
-        if a == "no_quiero":
-            self._ev(q, "¡No quiero!", "no_quiero")
-            self._ev(None, f"{QUIEN[cantor]} suma {self.nivel} pt(s) por el {NOMBRE_NIVEL[propuesto]} no querido.")
-            self._terminar(cantor, self.nivel)
-            return
-        self.nivel = propuesto
-        self.quiero_de = q
-        self.truco_pendiente = None
-        if self.envido == "libre":
-            self.envido = "cerrado"     # con el truco querido ya no se puede cantar envido
-        if a == "quiero":
-            self._ev(q, "¡Quiero!", "quiero")
-        else:                           # "subir": quiero retruco / quiero vale cuatro
-            self._cantar_truco(q, propuesto + 1, contestando=True)
-
-    def valor_falta(self):
-        return valor_falta(self.partida.puntos, self.partida.meta)
-
-    def nombre_envido(self):
-        """La cadena cantada, para mostrar: "ENVIDO ENVIDO REAL ENVIDO"."""
-        return " ".join(NOMBRE_ENVIDO[c] for c in self.envido_cantos)
-
-    def _responder_envido(self, q, quiere):
-        cantor = self.envido_cantor
-        self.envido = "cerrado"
-        cantos = self.envido_cantos
-        falta = self.valor_falta()
-        pts = puntos_envido(cantos, quiere, falta)
-        nombre = NOMBRE_ENVIDO[cantos[-1]].lower()
-        art, no_q = ("la", "no querida") if cantos[-1] == "falta_envido" else ("el", "no querido")
-        if not quiere:
-            self._ev(q, "¡No quiero!", "no_quiero")
-            self._ev(None, f"{QUIEN[cantor]} suma {pts} pt(s) por {art} {nombre} {no_q}.")
-            self._sumar(cantor, pts)
-            return
-        self._ev(q, "¡Quiero!", "quiero")
-        if "falta_envido" in cantos:
-            self._ev(None, f"La falta vale {pts} pt(s).")
-        mano, pie = self.mano, OTRO[self.mano]
-        pm, pp = self.envido_pts[mano], self.envido_pts[pie]
-        self._ev(mano, f"Tengo {pm}.", f"tengo_{pm}")
-        if pp > pm:
-            self._ev(pie, f"¡{pp} son mejores!", f"num_{pp}")
-            ganador = pie
-        else:
-            self._ev(pie, "Son buenas.", "son_buenas")
-            ganador = mano
-        self._ev(None, f"{QUIEN[ganador]} gana {art} {nombre}: +{pts} pt(s).")
-        self._sumar(ganador, pts)
-
-    def _mazo(self, q):
-        rival = OTRO[q]
-        pts = self.nivel
-        extra = self.ronda == 1 and self.envido == "libre" and self.nivel == 1
-        self._ev(q, "Me voy al mazo.", "mazo")
-        detalle = " (+1 por el envido sin cantar)" if extra else ""
-        self._ev(None, f"{QUIEN[rival]} suma {pts + extra} pt(s){detalle}.")
-        self._terminar(rival, pts + extra)
-
-    def _jugar(self, q, i):
-        carta = self.cartas[q].pop(i)
-        baza = self.bazas[-1]
-        baza[q] = carta
-        self._ev(q, f"{QUIEN[q]} jugó {carta.nombre_corto()}." if q == "C" else f"Jugaste {carta.nombre_corto()}.",
-                 carta=True)
-        if OTRO[q] not in baza:
-            self.turno = OTRO[q]
-            return
-        n = self.ronda
-        cj, cc = baza["J"], baza["C"]
-        if cj.poder > cc.poder:
-            r, texto = "J", f"¡Ganaste la ronda {n}! ({cj.nombre_corto()} > {cc.nombre_corto()})"
-        elif cc.poder > cj.poder:
-            r, texto = "C", f"La CPU ganó la ronda {n} ({cc.nombre_corto()} > {cj.nombre_corto()})."
-        else:
-            r, texto = "P", f"¡Parda en la ronda {n}!"
-        self.rondas.append(r)
-        self._ev(None, texto)
-        g = ganador_de_mano(self.rondas, self.mano)
-        if g:
-            self._ev(None, ("¡GANASTE LA MANO!" if g == "J" else "La CPU ganó la mano.")
-                     + f" +{self.nivel} pt(s).")
-            self._terminar(g, self.nivel)
-            return
-        self.turno = r if r != "P" else self.mano
-        self.bazas.append({})
-
-
-# ==========================================
-# IA DE LA CPU (elige solo entre acciones legales)
-# ==========================================
-def _prob_carta(carta):
-    """Probabilidad de que `carta` le gane a una carta cualquiera del mazo (parda = 1/2)."""
-    if not _PODERES:
-        _PODERES.extend(JERARQUIA.values())
-    menores = sum(p < carta.poder for p in _PODERES)
-    iguales = sum(p == carta.poder for p in _PODERES) - 1
-    return (menores + iguales / 2) / (len(_PODERES) - 1)
-
-
-_PODERES = []
-
-
-def _prob_truco(m, q="C"):
-    """Estimación de la chance de `q` de ganar la mano con sus cartas y lo ya jugado."""
-    rival = OTRO[q]
-    baza = m.bazas[-1]
-    cartas = list(m.cartas[q])
-    probs = sorted((_prob_carta(c) for c in cartas), reverse=True)
-    if q in baza:                       # su carta ya está en la mesa
-        if rival in baza:
-            p_ronda = 1.0 if baza[q].poder > baza[rival].poder else 0.0
-        else:
-            p_ronda = _prob_carta(baza[q])
-    elif rival in baza:                 # le toca contestar una carta del rival
-        ganan = [c for c in cartas if c.poder > baza[rival].poder]
-        p_ronda = 1.0 if ganan else 0.0
-        if ganan:                       # usa la más baja que gana; quedan las otras
-            cartas.remove(min(ganan, key=lambda c: c.poder))
-        else:
-            cartas.remove(min(cartas, key=lambda c: c.poder))
-        probs = sorted((_prob_carta(c) for c in cartas), reverse=True)
-    else:
-        p_ronda = probs.pop(0) if probs else 0.5
-    resto = probs                       # para las rondas que siguen
-
-    def chance(rondas, p_actual, siguientes):
-        gana = rondas + [q]
-        pierde = rondas + [rival]
-        total = 0.0
-        for res, pr in ((gana, p_actual), (pierde, 1 - p_actual)):
-            if pr == 0:
-                continue
-            fin = ganador_de_mano(res, m.mano)
-            if fin:
-                total += pr * (fin == q)
-            elif siguientes:
-                total += pr * chance(res, siguientes[0], siguientes[1:])
-            else:
-                total += pr * 0.5
-        return total
-
-    return chance(list(m.rondas), p_ronda, resto)
-
-
-def _prob_envido(m, q="C"):
-    """Chance de que el tanto de `q` le gane al del rival, según lo cantado."""
-    env = m.envido_pts[q]
-    if env < 20:
-        p = 0.04 * env
-    else:
-        p = min(0.98, 0.42 + (env - 20) * 0.045)
-    if m.mano == q:
-        p = min(0.99, p + 0.03)         # los empates los gana el mano
-    # el rival que canta o sube suele tener tanto: se desconfía un poco más por canto
-    if m.envido == "pendiente" and m.envido_cantor == OTRO[q]:
-        p *= 0.88 ** len(m.envido_cantos)
-    return p
-
-
-def _decidir_envido(m, rng, acc):
-    """La CPU elige un canto del envido para empezar o subir, o None."""
-    cantos = [a for a in acc if a in CANTOS_ENVIDO]
-    if not cantos:
-        return None
-    p = _prob_envido(m)
-    pts, meta = m.partida.puntos, m.partida.meta
-    falta = m.valor_falta()
-    # falta envido: si gana, ¿le alcanza para el partido o le da mucho?
-    gana_partido = pts["C"] + falta >= meta
-    rival_cerca = meta - pts["J"] <= 3          # el rival está por ganar: jugarse
-    quiere_falta = "falta_envido" in cantos and (
-        (p >= 0.82 and (gana_partido or falta >= 6) and rng.random() < 0.6)
-        or (rival_cerca and p >= 0.6 and rng.random() < 0.7))
-    if quiere_falta:
-        return "falta_envido"
-    r = rng.random()
-    if p >= 0.8:
-        if "real_envido" in cantos and r < 0.45:
-            return "real_envido"
-        if "envido" in cantos and r < 0.85:
-            return "envido"
-        return cantos[0] if cantos[0] != "falta_envido" or falta <= 6 else None
-    if p >= 0.62:
-        if "envido" in cantos and r < 0.6:
-            return "envido"
-        if "real_envido" in cantos and r < 0.7 and m.envido == "libre":
-            return "real_envido"
-        return None
-    if p >= 0.5 and m.envido == "libre" and "envido" in cantos and r < 0.35:
-        return "envido"
-    # mentir un poco: cantar sin nada, solo para empezar
-    if m.envido == "libre" and "envido" in cantos and r < 0.07:
-        return "envido"
-    return None
-
-
-def _responder_envido_cpu(m, rng, acc):
-    subir = _decidir_envido(m, rng, acc)
-    p = _prob_envido(m)
-    if subir and p >= 0.7:
-        return subir
-    pts, meta = m.partida.puntos, m.partida.meta
-    gana = puntos_envido(m.envido_cantos, True, m.valor_falta())
-    pierde_no = puntos_envido(m.envido_cantos, False, m.valor_falta())
-    perder_partido = pts["J"] + gana >= meta      # si pierde, el rival gana el partido
-    ganar_partido = pts["C"] + gana >= meta
-    ev_quiero = p * gana - (1 - p) * gana * (2.0 if perder_partido else 1.0)
-    ev_quiero += p * 3 if ganar_partido else 0
-    ev_no = -pierde_no * (3.0 if pts["J"] + pierde_no >= meta else 1.0)
-    ev_quiero += rng.uniform(-0.6, 0.6)
-    return "quiero" if ev_quiero >= ev_no else "no_quiero"
-
-
-def _responder_truco_cpu(m, rng, acc):
-    cantor, propuesto = m.truco_pendiente
-    p = _prob_truco(m) * 0.85           # el que canta suele tener con qué
-    pts, meta = m.partida.puntos, m.partida.meta
-    if "subir" in acc and p >= 0.62 and rng.random() < 0.7:
-        return "subir"
-    if "subir" in acc and p < 0.25 and rng.random() < 0.04:
-        return "subir"                  # mentira
-    ev_quiero = p * propuesto - (1 - p) * propuesto
-    if pts["J"] + propuesto >= meta:
-        ev_quiero -= (1 - p) * propuesto      # perder es perder el partido
-    if pts["J"] + m.nivel >= meta:
-        return "quiero"                 # no querer ya es perder: jugarla
-    ev_no = -m.nivel
-    return "quiero" if ev_quiero + rng.uniform(-0.5, 0.5) >= ev_no else "no_quiero"
-
-
-def decidir_cpu(m, rng=random):
-    acc = m.acciones("C")
-    if m.envido == "pendiente":
-        return _responder_envido_cpu(m, rng, acc)
-    if m.truco_pendiente:
-        canto = _decidir_envido(m, rng, acc)     # el envido está primero
-        if canto and _prob_envido(m) >= 0.62:
-            return canto
-        return _responder_truco_cpu(m, rng, acc)
-    canto = _decidir_envido(m, rng, acc)
-    if canto:
-        return canto
-    if "truco" in acc:
-        p = _prob_truco(m)
-        r = rng.random()
-        if (p >= 0.72 and r < 0.75) or (p >= 0.55 and r < 0.3) or (p < 0.3 and r < 0.06):
-            return "truco"
-    cartas = m.cartas["C"]
-    orden = sorted(range(len(cartas)), key=lambda i: cartas[i].poder)
-    rival = m.bazas[-1].get("J")
-    if rival is not None:
-        ganadoras = [i for i in orden if cartas[i].poder > rival.poder]
-        i = ganadoras[0] if ganadoras else orden[0]
-    else:
-        i = orden[-1] if m.ronda == 1 else orden[0]
-    return f"jugar:{i}"
-
-
-# ==========================================
 # PARTIDA (bucle de interfaz sobre el motor)
 # ==========================================
 def _vista(st, partida, m, ultima_baza=False):
-    """Copia el estado del motor en el Estado que dibuja el tablero."""
-    st.pts_jug, st.pts_cpu, st.meta = partida.puntos["J"], partida.puntos["C"], partida.meta
-    st.es_mano = m.mano == "J"
-    st.rondas = list(m.rondas)
-    st.num_ronda = min(m.ronda, 3)
-    if ultima_baza and not m.bazas[-1] and len(m.bazas) > 1:
-        st.num_ronda = len(m.bazas) - 1          # la mesa muestra la ronda que se cerró
+    """Copia en el Estado que dibuja el tablero lo que ve el asiento "J" de la mano `m`.
+    (`partida` queda por compatibilidad: la mano ya la conoce)."""
+    _vista_de(st, m.vista_para("J"), ultima_baza)
+
+
+def _vista_de(st, v, ultima_baza=False):
+    """Copia una vista (`vista_para`, relativa: vos sos "J") en el Estado del tablero.
+    De la mano del rival solo se sabe cuántas cartas tiene."""
+    st.pts_jug, st.pts_cpu, st.meta = v["puntos"]["J"], v["puntos"]["C"], v["meta"]
+    st.es_mano = v["mano"] == "J"
+    st.rondas = list(v["rondas"])
+    bazas = [{q: Carta.from_dict(c) for q, c in b.items()} for b in v["bazas"]]
+    st.num_ronda = min(len(bazas), 3)
+    if ultima_baza and not bazas[-1] and len(bazas) > 1:
+        st.num_ronda = len(bazas) - 1            # la mesa muestra la ronda que se cerró
     st.cartel = ""
-    if m.terminada:
-        if m.ganador:
-            st.cartel = "¡GANASTE LA MANO!" if m.ganador == "J" else "LA CPU GANÓ LA MANO"
-        if partida.terminada():
-            st.cartel = "¡GANASTE EL PARTIDO!" if partida.ganador() == "J" else "LA CPU GANÓ EL PARTIDO"
-    st.nivel_truco = m.nivel
-    st.envido_jug = m.envido_pts["J"]
-    st.mano_jug = list(m.cartas["J"])
-    st.mano_cpu = list(m.cartas["C"])
-    st.mesa_cpu = [m.bazas[i].get("C") if i < len(m.bazas) else None for i in range(3)]
-    st.mesa_jug = [m.bazas[i].get("J") if i < len(m.bazas) else None for i in range(3)]
-    baza = m.bazas[-1]
-    if ultima_baza and not baza and len(m.bazas) > 1:
-        baza = m.bazas[-2]
+    if v["terminada"]:
+        if v["ganador"]:
+            st.cartel = "¡GANASTE LA MANO!" if v["ganador"] == "J" else "LA CPU GANÓ LA MANO"
+        if v["partida_terminada"]:
+            st.cartel = "¡GANASTE EL PARTIDO!" if v["partida_ganador"] == "J" else "LA CPU GANÓ EL PARTIDO"
+    st.nivel_truco = v["nivel"]
+    st.envido_jug = v["mi_envido"]
+    st.mano_jug = [Carta.from_dict(c) for c in v["mis_cartas"]]
+    st.mano_cpu = [None] * v["cartas_rival"]
+    st.mesa_cpu = [bazas[i].get("C") if i < len(bazas) else None for i in range(3)]
+    st.mesa_jug = [bazas[i].get("J") if i < len(bazas) else None for i in range(3)]
+    baza = bazas[-1]
+    if ultima_baza and not baza and len(bazas) > 1:
+        baza = bazas[-2]
     st.ganador_ronda = None
     if ultima_baza and baza.get("J") and baza.get("C"):
         pj, pc = baza["J"].poder, baza["C"].poder
         st.ganador_ronda = "J" if pj > pc else "C" if pc > pj else "P"
-    if m.truco_pendiente:
-        st.cantado = f"¿{NOMBRE_NIVEL[m.truco_pendiente[1]]}?"
-    elif m.envido == "pendiente":
-        st.cantado = f"¿{NOMBRE_ENVIDO[m.envido_cantos[-1]]}?"
+    if v["truco_pendiente"]:
+        st.cantado = f"¿{NOMBRE_NIVEL[v['truco_pendiente'][1]]}?"
+    elif v["envido"] == "pendiente":
+        st.cantado = f"¿{NOMBRE_ENVIDO[v['envido_cantos'][-1]]}?"
     else:
         st.cantado = ""
 
 
 def _texto_evento(e):
+    """Texto de la barra: los cantos van con quién los dijo ("CPU: ¡Truco!")."""
+    texto = texto_evento(e)
     if e.quien is None or e.voz is None:
-        return e.texto
-    return f"{QUIEN[e.quien]}: {e.texto}"
+        return texto
+    return f"{QUIEN[e.quien]}: {texto}"
 
 
 def _mensaje(eventos, ancho=ANCHO_MAX - 2, lineas=2):
@@ -2424,83 +1827,88 @@ def opciones_jugador(m):
     return _unir(partes), teclas
 
 
+class JugadorLocal(Jugador):
+    """Quien juega frente a esta terminal: dibuja la mesa, pide la tecla, hace sonar
+    voces y cartas y marca las pausas. Solo recibe su vista (vos sos "J")."""
+
+    def __init__(self, ui, terminal, voces=None, efectos=None):
+        self.ui = ui
+        self.st = ui.st
+        self.terminal = terminal
+        self.voces = voces
+        self.efectos = efectos
+        self.eventos = []    # los de la mano actual, ya relativos
+        self.desde = 0       # primer evento que se muestra en la barra
+        self.rondas_vistas = 0
+        self.listo = 0.0     # recién entonces puede caer otra carta del rival
+        self.libre = 0.0     # y una tuya (más corto: que dos sonidos no se pisen)
+
+    def _esperar_mesa(self, hasta):
+        falta = hasta - time.monotonic()
+        if self.terminal.interactiva and falta > 0:
+            time.sleep(falta)
+
+    def _mostrar(self, vista, ultima_baza=False, extra=()):
+        _vista_de(self.st, vista, ultima_baza)
+        self.st.mensaje = _mensaje(self.eventos[self.desde:] + list(extra))
+
+    def empezar_mano(self, eventos, vista):
+        self.eventos = list(eventos)
+        self.desde = 0
+        self.rondas_vistas = 0
+        if self.efectos:
+            self._mostrar(vista)
+            self.ui.dibujar("Repartiendo...")
+            self.efectos.repartir()
+            self.listo = time.monotonic() + PAUSA_REPARTO
+
+    def elegir(self, vista):
+        self._mostrar(vista)
+        pie, teclas = opciones_jugador(ManoVista(vista))
+        tecla = self.ui.pedir(pie, set(teclas))
+        self.desde = len(self.eventos)
+        return teclas[tecla]
+
+    def antes_de_accion(self, quien, accion):
+        if accion.startswith("jugar:"):
+            self._esperar_mesa(self.libre if quien == "J" else self.listo)
+
+    def notificar(self, eventos, vista):
+        self.eventos.extend(eventos)
+        if self.voces:
+            for e in eventos:
+                if e.voz:
+                    self.voces.decir(e.quien, e.voz)
+        if any(e.carta for e in eventos):
+            # la carta se dibuja ya y suena en ese mismo momento
+            self._mostrar(vista, ultima_baza=True)
+            self.ui.dibujar("...")
+            if self.efectos:
+                self.efectos.desliz()
+            self.listo = time.monotonic() + PAUSA_CARTA
+            self.libre = time.monotonic() + ENTRE_CARTAS
+        if len(vista["rondas"]) > self.rondas_vistas and not vista["terminada"]:
+            self.rondas_vistas = len(vista["rondas"])
+            self._mostrar(vista, ultima_baza=True)
+            self.ui.seguir()
+            self.desde = len(self.eventos)
+
+    def terminar_mano(self, vista):
+        fin = [Evento("fin_partido")] if vista["partida_terminada"] else []
+        self._mostrar(vista, ultima_baza=True, extra=fin)
+        self.ui.seguir()
+
+
 def jugar_truco(terminal, rng=random, voces=None, meta=META, motor=None, puntos=(0, 0),
-                 efectos=None):
-    partida = Partida(meta)
-    partida.puntos["J"], partida.puntos["C"] = puntos
+                efectos=None):
+    """Partida local: vos (asiento "J", en esta terminal) contra la CPU. El mismo `rng`
+    mezcla el mazo y decide por la CPU, así una semilla reproduce la partida entera."""
     st = Estado()
     ui = Interfaz(terminal, st, voces, motor, efectos)
     ui.vistos = tuple(puntos)
-    mano = "J"
-    listo = 0.0          # recién entonces puede caer otra carta de la CPU
-    libre = 0.0          # y una tuya (más corto: que dos sonidos no se pisen)
-
-    def esperar_mesa(hasta):
-        falta = hasta - time.monotonic()
-        if terminal.interactiva and falta > 0:
-            time.sleep(falta)
-
-    while not partida.terminada():
-        mazo = crear_mazo(rng)
-        cj = [mazo.pop() for _ in range(3)]
-        cc = [mazo.pop() for _ in range(3)]
-        m = ManoTruco(partida, mano, cj, cc)
-        m._ev(None, "¡Nueva mano! " + ("Sos mano." if mano == "J" else "La CPU es mano."))
-        desde = 0            # primer evento que se muestra en la barra
-        rondas_vistas = 0
-        if efectos:
-            _vista(st, partida, m)
-            st.mensaje = _mensaje(m.eventos)
-            ui.dibujar("Repartiendo...")
-            efectos.repartir()
-            listo = time.monotonic() + PAUSA_REPARTO
-
-        while not m.terminada:
-            actor = m.quien_actua()
-            if actor == "J":
-                _vista(st, partida, m)
-                st.mensaje = _mensaje(m.eventos[desde:])
-                pie, teclas = opciones_jugador(m)
-                tecla = ui.pedir(pie, set(teclas))
-                desde = len(m.eventos)
-                n_prev = len(m.eventos)
-                if teclas[tecla].startswith("jugar:"):
-                    esperar_mesa(libre)
-                m.accion("J", teclas[tecla])
-            else:
-                n_prev = len(m.eventos)
-                accion = decidir_cpu(m, rng)
-                if accion.startswith("jugar:"):
-                    esperar_mesa(listo)
-                m.accion("C", accion)
-            if voces:
-                for e in m.eventos[n_prev:]:
-                    if e.voz:
-                        voces.decir(e.quien, e.voz)
-            if any(e.carta for e in m.eventos[n_prev:]):
-                # la carta se dibuja ya y suena en ese mismo momento
-                _vista(st, partida, m, ultima_baza=True)
-                st.mensaje = _mensaje(m.eventos[desde:])
-                ui.dibujar("...")
-                if efectos:
-                    efectos.desliz()
-                listo = time.monotonic() + PAUSA_CARTA
-                libre = time.monotonic() + ENTRE_CARTAS
-            if len(m.rondas) > rondas_vistas and not m.terminada:
-                rondas_vistas = len(m.rondas)
-                _vista(st, partida, m, ultima_baza=True)
-                st.mensaje = _mensaje(m.eventos[desde:])
-                ui.seguir()
-                desde = len(m.eventos)
-
-        _vista(st, partida, m, ultima_baza=True)
-        st.mensaje = _mensaje(m.eventos[desde:])
-        if partida.terminada():
-            st.mensaje = _mensaje(m.eventos[desde:] + [Evento(None, "¡Fin del partido!")])
-        ui.seguir()
-        mano = OTRO[mano]
-
-    return partida
+    local = JugadorLocal(ui, terminal, voces, efectos)
+    mesa = Mesa({"J": local, "C": JugadorCPU(rng)}, meta=meta, rng=rng, puntos=puntos, mano="J")
+    return mesa.jugar()
 
 
 def mostrar_resultado(partida, salida=sys.stdout):
