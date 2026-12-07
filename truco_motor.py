@@ -989,14 +989,18 @@ class Mesa:
         for p, j in self.jugadores.items():
             j.notificar(self.eventos_para(p, n), self.vista_para(p))
 
+    def cerrar_mano(self):
+        """La mano terminó: avisa a los dos y el próximo reparto lo es el otro."""
+        for q, j in self.jugadores.items():
+            j.terminar_mano(self.vista_para(q))
+        self.mano_de = OTRO[self.mano_de]
+
     def jugar_mano(self):
         self.repartir()
         while not self.m.terminada:
             q = self.m.quien_actua()
             self.aplicar(q, self.jugadores[q].elegir(self.vista_para(q)))
-        for q, j in self.jugadores.items():
-            j.terminar_mano(self.vista_para(q))
-        self.mano_de = OTRO[self.mano_de]
+        self.cerrar_mano()
 
     def jugar(self):
         while not self.partida.terminada():
