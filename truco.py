@@ -2157,6 +2157,10 @@ class PartidaRed:
         elif m["tipo"] == "accion":
             self.local.antes_de_eventos(eventos)
             self.local.notificar(eventos, vista)
+            if not any(e.carta for e in eventos):
+                # un canto, un quiero o los tantos se ven ya, sin esperar la jugada del rival
+                # (contra la CPU no se nota porque contesta enseguida)
+                self.local._mostrar(vista)
         else:
             self.local.reanudar(eventos, vista)
         if vista["terminada"]:

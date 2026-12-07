@@ -468,6 +468,35 @@ class TestPartidaRedEnPantalla(unittest.TestCase):
         self.assertIn("ANA SE FUE", t.texto())
         self.assertEqual(truco.leer_config().get("ultima_direccion"), f"127.0.0.1:{s.puerto}")
 
+    def test_lo_propio_se_ve_sin_esperar_al_rival(self):
+        s = self.servidor()
+        anfitrion = red.ClienteRed("127.0.0.1", s.puerto, "Ana", crear=True)
+        anfitrion.conectar()
+
+        def lenta(v):                   # el rival tarda en contestar
+            time.sleep(0.3)
+            if "quiero" in v["acciones"]:
+                return "quiero"
+            return next(a for a in v["acciones"] if a.startswith("jugar:"))
+
+        threading.Thread(target=bot_cliente, args=(anfitrion, self.parar),
+                         kwargs={"eleccion": lenta, "chau_en": 3}, daemon=True).start()
+        cantado = []
+
+        def elegir(pie):
+            if "[T] Truco" in pie and not cantado:
+                cantado.append(True)
+                return "T"
+            return jugador_pie(pie)
+
+        t = TerminalBot(elegir)
+        truco.unirse(t, truco.Pantalla(t), {}, args_red(nombre="Beto"),
+                     destino=f"127.0.0.1:{s.puerto}")
+        self.assertTrue(cantado)
+        esperando = ["\n".join(f) for f in t.frames if "Juega Ana" in f[-1]]
+        # mientras Ana piensa, ya se ve el truco propio en la barra y en el encabezado
+        self.assertTrue(any("Vos: ¡Truco!" in f and "¿TRUCO?" in f for f in esperando))
+
     def test_ip_a_mano_empezando_por_un_numero(self):
         s = self.servidor()
         anfitrion = red.ClienteRed("127.0.0.1", s.puerto, "Ana", crear=True)
