@@ -191,9 +191,12 @@ class TestReproduccion(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             registro = os.path.join(d, "reg.txt")
             espia = [sys.executable, "-c",
-                     "import sys, time, wave; w = wave.open(sys.argv[1]); "
-                     f"open({registro!r}, 'a').write('%.2f\\n' % (w.getnframes() / w.getframerate())); "
-                     "time.sleep(1)"]
+                     "import sys, time, wave\n"
+                     "with wave.open(sys.argv[1]) as w:\n"
+                     "    dur = w.getnframes() / w.getframerate()\n"
+                     f"with open({registro!r}, 'a') as f:\n"
+                     "    f.write('%.2f\\n' % dur)\n"
+                     "time.sleep(1)\n"]
             v = Voces(reproductor=espia, log=None, cola=1.2)
             e = Efectos(v)
             v.decir("J", "envido")
@@ -204,7 +207,8 @@ class TestReproduccion(unittest.TestCase):
             self.assertLess(time.perf_counter() - t0, 0.05)
             time.sleep(0.5)
             self.assertIsNone(proc_voz.poll())  # el desliz no cortó la voz
-            lineas = open(registro).read().split()
+            with open(registro) as f:
+                lineas = f.read().split()
             self.assertEqual(len(lineas), 2, lineas)    # y no esperó a que terminara
             self.assertGreater(float(lineas[1]), 1.2 + 0.2)
             e.esperar()
@@ -213,8 +217,7 @@ class TestReproduccion(unittest.TestCase):
     def test_sin_reproductor_en_silencio(self):
         e = Efectos(mudas())
         e.desliz()
-        if os.name != "nt":
-            self.assertEqual(e._hilos, [])
+        self.assertEqual(e._hilos, [])
 
 
 class TestEnLaPartida(unittest.TestCase):

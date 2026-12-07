@@ -230,21 +230,24 @@ class TestVoces(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             registro = os.path.join(d, "reg.txt")
             espia = [sys.executable, "-c",
-                     "import sys, wave; w = wave.open(sys.argv[1]); "
-                     f"open({registro!r}, 'a').write('%.2f\\n' % (w.getnframes() / w.getframerate()))"]
+                     "import sys, wave\n"
+                     "with wave.open(sys.argv[1]) as w:\n"
+                     "    dur = w.getnframes() / w.getframerate()\n"
+                     f"with open({registro!r}, 'a') as f:\n"
+                     "    f.write('%.2f\\n' % dur)\n"]
             v = truco.Voces(reproductor=espia, log=None, cola=1.2)
             for q, k in (("J", "envido"), ("C", "quiero"), ("C", "tengo_28"), ("J", "son_buenas")):
                 v.decir(q, k)
             time.sleep(0.2)
             v.esperar(5)
-            lineas = open(registro).read().split()
+            with open(registro) as f:
+                lineas = f.read().split()
         self.assertEqual(len(lineas), 1, lineas)          # una sola tanda, sin pisarse
         self.assertGreater(float(lineas[0]), 1.2 + 4 * 0.3)
 
     def test_sin_reproductor_o_sin_archivo_en_silencio(self):
         v = truco.Voces(reproductor=None, log=None)
-        if os.name != "nt":
-            self.assertFalse(v.disponible)
+        self.assertFalse(v.disponible)
         v.decir("J", "envido")           # no hace nada ni falla
         v2 = truco.Voces(carpeta="/no/existe", reproductor=["true"], log=None)
         v2.decir("J", "envido")
