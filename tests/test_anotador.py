@@ -51,7 +51,7 @@ class TestCuadrado(unittest.TestCase):
 
 class TestPanel(unittest.TestCase):
     def test_de_0_a_30_cada_punto_es_un_palito(self):
-        for meta in (30, 15):
+        for meta in (30, 18, 15):
             for p in range(meta + 1):
                 otro = meta - p
                 for alto in (anotador.alto_minimo(meta), 40):
@@ -63,10 +63,38 @@ class TestPanel(unittest.TestCase):
                     for pts, col in zip((p, otro), columnas(lineas)):
                         palos = palitos_de(col)
                         self.assertEqual(len(palos), pts, (meta, p))
-                        self.assertEqual([t for _, t in palos].count("╱"), pts // 5, (meta, p))
+                        if meta == 18:
+                            espera_diag = (1 if pts >= 5 else 0) + (1 if pts >= 14 else 0)
+                        else:
+                            espera_diag = pts // 5
+                        self.assertEqual([t for _, t in palos].count("╱"), espera_diag, (meta, p))
                         self.assertFalse(any(nuevo for nuevo, _ in palos))
                     self.assertIn(f"VOS {p}", quitar_ansi(lineas[0]))
                     self.assertIn(f"CPU {otro}", quitar_ansi(lineas[0]))
+
+    def test_malas_y_buenas_a_18_son_9_y_9(self):
+        self.assertEqual(anotador.cuadrados_por_jugador(18), 4)
+        self.assertEqual(anotador.alto_minimo(18), 15)
+        # Con 9 puntos: 9 malas (1 cuadrado completo + 4 palitos sin diagonal) y 0 buenas
+        lineas_9 = anotador.panel((9, 10), (9, 8), 18, 30)[0]
+        planas = [quitar_ansi(l) for l in lineas_9]
+        malas = next(i for i, l in enumerate(planas) if "MALAS" in l)
+        buenas = next(i for i, l in enumerate(planas) if "BUENAS" in l)
+        self.assertLess(malas, buenas)
+        vos_m, cpu_m = columnas(lineas_9[:buenas])
+        vos_b, cpu_b = columnas([lineas_9[0]] + lineas_9[buenas:])
+        self.assertEqual(len(palitos_de(vos_m)), 9)
+        self.assertEqual(len(palitos_de(vos_b)), 0)
+        self.assertEqual([t for _, t in palitos_de(vos_m)].count("╱"), 1)
+        # CPU pasó de 8 a 10: 9 en malas (1 nuevo) y 1 en buenas (1 nuevo)
+        self.assertEqual(len(palitos_de(cpu_m)), 9)
+        self.assertEqual(len(palitos_de(cpu_b)), 1)
+        self.assertEqual(sum(n for n, _ in palitos_de(cpu_m)), 1)
+        self.assertEqual(sum(n for n, _ in palitos_de(cpu_b)), 1)
+        # No dibuja más allá de 18
+        lineas_20 = anotador.panel((20, 18), (20, 18), 18, 30)[0]
+        self.assertEqual(len(palitos_de(lineas_20)), 36)
+        self.assertIn("VOS 20", quitar_ansi(lineas_20[0]))
 
     def test_malas_y_buenas(self):
         lineas = [quitar_ansi(l) for l in anotador.panel((17, 30), (17, 30), 30, 30)[0]]
@@ -106,7 +134,7 @@ class TestPanel(unittest.TestCase):
 
 class TestTira(unittest.TestCase):
     def test_de_0_a_30_y_ancho_constante(self):
-        for meta in (30, 15):
+        for meta in (30, 18, 15):
             for ancho in (truco.ANCHO_MIN, truco.ANCHO_MAX):
                 for p in range(meta + 1):
                     lineas = anotador.tira((p, meta - p), (p, meta - p), meta, ancho)
@@ -115,7 +143,13 @@ class TestTira(unittest.TestCase):
                         self.assertEqual(ancho_visible(l), ancho, quitar_ansi(l))
                     palos = palitos_de(lineas)
                     self.assertEqual(len(palos), meta, (meta, p))
-                    self.assertEqual([t for _, t in palos].count("╱"), p // 5 + (meta - p) // 5)
+                    if meta == 18:
+                        diag = lambda v: (1 if v >= 5 else 0) + (1 if v >= 14 else 0)  # noqa: E731
+                        self.assertEqual([t for _, t in palos].count("╱"), diag(p) + diag(meta - p))
+                        self.assertIn("MALAS", quitar_ansi(lineas[0]))
+                        self.assertIn("BUENAS", quitar_ansi(lineas[0]))
+                    else:
+                        self.assertEqual([t for _, t in palos].count("╱"), p // 5 + (meta - p) // 5)
 
 
 class TestImagenPalitos(unittest.TestCase):
@@ -229,7 +263,7 @@ class TestMeta(unittest.TestCase):
         self.assertEqual(truco.Estado().meta, 30)
 
     def test_fin_de_partida(self):
-        for meta in (15, 30):
+        for meta in (15, 18, 30):
             m, p = mano("7E 6E 4O", "1B 2O 3C", puntos=(meta - 3, 0), meta=meta)
             jugar(m, ("J", "envido"), ("C", "quiero"))            # +2: falta 1
             self.assertEqual((p.puntos["J"], p.terminada(), m.terminada), (meta - 1, False, False))
@@ -238,7 +272,7 @@ class TestMeta(unittest.TestCase):
             self.assertEqual((p.ganador(), m.terminada), ("J", True))
 
     def test_partidas_completas_a_15_y_a_30(self):
-        for meta in (15, 30):
+        for meta in (15, 18, 30):
             rng = random.Random(5)
             teclas = "".join(rng.choice("1231SNEMT") + "\n" for _ in range(40000))
             salida = io.StringIO()
@@ -247,18 +281,21 @@ class TestMeta(unittest.TestCase):
             self.assertGreaterEqual(max(p.puntos.values()), meta)
             texto = quitar_ansi(salida.getvalue())
             self.assertIn(f"/{meta} │ CPU", texto)
-            self.assertNotIn(f"/{45 - meta} │", texto)
             self.assertIn("¡Fin del partido!", " ".join(texto.split()))
+            self.assertIn(f"Partido a {meta} puntos", texto)
 
     def test_opciones_de_linea_de_comandos(self):
         for argv, meta, puntos in (([], 30, (0, 0)), (["--a", "15"], 15, (0, 0)),
+                                   (["--a", "18"], 18, (0, 0)),
+                                   (["--a", "18", "--puntos", "17,12"], 18, (17, 12)),
                                    (["--puntos", "28,23"], 30, (28, 23))):
             with mock.patch.object(truco, "jugar_truco", return_value=None) as j, \
                     mock.patch.object(truco, "abrir_salida_tty", return_value=None), \
                     mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stdin", io.StringIO()):
                 truco.main(argv + ["--sin-voz"])
             self.assertEqual((j.call_args.kwargs["meta"], j.call_args.kwargs["puntos"]), (meta, puntos))
-        for argv in (["--a", "20"], ["--a", "15", "--puntos", "15,0"], ["--puntos", "x"]):
+        for argv in (["--a", "20"], ["--a", "15", "--puntos", "15,0"],
+                     ["--a", "18", "--puntos", "18,0"], ["--puntos", "x"]):
             with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
                 truco.main(argv)
 

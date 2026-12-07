@@ -1,7 +1,8 @@
 """Anotador de truco con fósforos: cada punto es un palito y 5 palitos arman un cuadrado.
 
 Orden de los palitos: izquierdo, arriba, derecho, abajo y la diagonal que cierra el
-cuadrado. A 30 se anotan 3 cuadrados de "malas" y 3 de "buenas" por jugador; a 15, 3.
+cuadrado. A 30 se anotan 15 "malas" y 15 "buenas" por jugador (3+3 cuadrados); a 18 se
+anotan 9 "malas" y 9 "buenas" (2+2 cuadrados: 5+4 y 5+4); a 15, 3 cuadrados sin corte.
 
 Hay dos formas: un panel vertical (al costado del paño) y una tira horizontal compacta
 (bajo la barra de título). Todo es texto de ancho fijo; en el panel, además, cada
@@ -30,15 +31,45 @@ def _titulo(nombre, puntos, ancho):
     return f"{nombre[:max(1, ancho - len(numero) - 1)]} {numero}"
 
 
+def _bloques_de(cantidad, offset=0):
+    """Divide `cantidad` puntos en cuadrados de hasta 5 palitos: [(inicio, capacidad), ...]."""
+    bloques = []
+    pos = offset
+    fin = offset + cantidad
+    while pos < fin:
+        cap = min(5, fin - pos)
+        bloques.append((pos, cap))
+        pos += cap
+    return bloques
+
+
+def _grupos(meta):
+    """Grupos de cuadrados por jugador: [malas, buenas] si meta > 15, o un solo grupo."""
+    if meta > 15:
+        malas = meta // 2
+        buenas = meta - malas
+        return [_bloques_de(malas, 0), _bloques_de(buenas, malas)]
+    return [_bloques_de(meta, 0)]
+
+
 def cuadrados_por_jugador(meta):
-    return -(-meta // 5)
+    return sum(len(g) for g in _grupos(meta))
+
+
+def _estados_bloque(puntos, inicio, cap=5, previo=None):
+    """Los 5 palitos de un cuadrado que arranca en `inicio` y admite hasta `cap` puntos."""
+    previo = puntos if previo is None else previo
+    return tuple(
+        0 if (k >= cap or inicio + k + 1 > puntos)
+        else 2 if inicio + k + 1 > previo
+        else 1
+        for k in range(5)
+    )
 
 
 def estados(puntos, i, previo=None):
     """Los 5 palitos del cuadrado `i`: 0 no está, 1 anotado, 2 recién sumado."""
-    previo = puntos if previo is None else previo
-    return tuple(0 if n > puntos else 2 if n > previo else 1
-                 for n in range(5 * i + 1, 5 * i + 6))
+    return _estados_bloque(puntos, 5 * i, 5, previo)
 
 
 def cuadrado(est, ancho=5):
@@ -73,9 +104,10 @@ def _raya(etiqueta="", trazo="─"):
 
 
 def alto_minimo(meta):
-    n = cuadrados_por_jugador(meta)
+    grupos = _grupos(meta)
+    n = sum(len(g) for g in grupos)
     # título + (con malas y buenas: dos rótulos; si no: una raya) + cuadrados
-    return 1 + (2 if n > 3 else 1) + n * ALTO_CUADRADO
+    return 1 + (2 if len(grupos) > 1 else 1) + n * ALTO_CUADRADO
 
 
 def panel(puntos, previos, meta, filas_max, imagen=None, nombres=NOMBRES):
@@ -88,8 +120,8 @@ def panel(puntos, previos, meta, filas_max, imagen=None, nombres=NOMBRES):
     """
     if filas_max < alto_minimo(meta):
         return None
-    n = cuadrados_por_jugador(meta)
-    grupos = [range(0, 3), range(3, n)] if n > 3 else [range(0, n)]
+    grupos = _grupos(meta)
+    con_mitades = len(grupos) > 1
     # una línea en blanco entre cuadrados si hay lugar
     hueco = 1 if filas_max >= alto_minimo(meta) + sum(len(g) - 1 for g in grupos) else 0
     mitad = ANCHO // 2
@@ -97,17 +129,17 @@ def panel(puntos, previos, meta, filas_max, imagen=None, nombres=NOMBRES):
     lineas = [_linea(TITULO + titulos[0] + RAYA + "│" + TITULO + titulos[1])]
     imagenes = []
     separador = RAYA + "│"
-    for g, indices in enumerate(grupos):
-        if n > 3:
+    for g, bloques in enumerate(grupos):
+        if con_mitades:
             lineas.append(_raya("MALAS") if g == 0 else _raya("BUENAS", "━"))
         else:
             lineas.append(_raya())
-        for k, i in enumerate(indices):
+        for k, (inicio, cap) in enumerate(bloques):
             if k and hueco:
                 lineas.append(_linea(" " * mitad + separador + " " * mitad))
             columnas = []
             for jugador in (0, 1):
-                est = estados(puntos[jugador], i, previos[jugador])
+                est = _estados_bloque(puntos[jugador], inicio, cap, previos[jugador])
                 seq = imagen(est) if imagen and any(est) else None
                 if seq:
                     # slots en las columnas 1..7 y 9..15
@@ -122,32 +154,33 @@ def panel(puntos, previos, meta, filas_max, imagen=None, nombres=NOMBRES):
 
 def tira(puntos, previos, meta, ancho, nombres=NOMBRES):
     """Versión compacta: 4 líneas de `ancho` columnas con los dos anotadores en fila."""
-    n = cuadrados_por_jugador(meta)
-    grupos = [range(0, 3), range(3, n)] if n > 3 else [range(0, n)]
+    grupos = _grupos(meta)
+    con_mitades = len(grupos) > 1
     nombre_ancho = 7
-    bloques = []             # por jugador: 4 líneas y su ancho
+    bloques_jug = []             # por jugador: 4 líneas y su ancho
     for jugador in (0, 1):
         filas = ["", "", "", ""]
         titulo = _titulo(nombres[jugador], puntos[jugador], nombre_ancho).ljust(nombre_ancho)
         for f in range(4):
             filas[f] = TITULO + titulo if f == 2 else " " * nombre_ancho
         largo = nombre_ancho
-        for g, indices in enumerate(grupos):
+        for g, bloques in enumerate(grupos):
             if g:
                 for f in range(4):
                     filas[f] += RAYA + (" ┃ " if f else "   ")
                 largo += 3
-            ancho_g = 4 * len(indices) - 1
-            rotulo = ("MALAS" if g == 0 else "BUENAS") if n > 3 else ""
+            ancho_g = 4 * len(bloques) - 1
+            rotulo = ("MALAS" if g == 0 else "BUENAS") if con_mitades else ""
             filas[0] += RAYA + rotulo.center(ancho_g)
-            columnas = [cuadrado(estados(puntos[jugador], i, previos[jugador]), 3) for i in indices]
+            columnas = [cuadrado(_estados_bloque(puntos[jugador], inicio, cap, previos[jugador]), 3)
+                        for inicio, cap in bloques]
             for f in range(3):
                 filas[f + 1] += " ".join(c[f] for c in columnas)
             largo += ancho_g
-        bloques.append((filas, largo))
-    total = sum(largo for _, largo in bloques)
+        bloques_jug.append((filas, largo))
+    total = sum(largo for _, largo in bloques_jug)
     entre = max(0, min(6, ancho - total))
     izq = max(0, (ancho - total - entre) // 2)
     der = max(0, ancho - total - entre - izq)
-    return [_linea(" " * izq + bloques[0][0][f] + " " * entre + bloques[1][0][f] + " " * der)
+    return [_linea(" " * izq + bloques_jug[0][0][f] + " " * entre + bloques_jug[1][0][f] + " " * der)
             for f in range(4)]
