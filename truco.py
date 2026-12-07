@@ -1898,7 +1898,10 @@ class Interfaz:
                 rotar_sonido(self.voces, self.efectos)
                 continue
             if self.permitir_menu and tecla in ("Q", ESC):
-                self._confirmar_menu()
+                try:
+                    self._confirmar_menu()
+                except Interrumpir:
+                    pass
                 continue
             self.vistos = (self.st.pts_jug, self.st.pts_cpu)
             return

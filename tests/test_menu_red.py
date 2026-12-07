@@ -199,6 +199,16 @@ class TestPausaConTiempo(unittest.TestCase):
         with self.assertRaises(truco.Interrumpir):
             ui.pedir("pie", {"1"})
 
+    def test_pausa_captura_interrumpir_al_cancelar_menu(self):
+        t = TerminalPausa(teclas=["Q", truco.REDIBUJAR, "N"])
+        ui = truco.Interfaz(t, truco.Estado())
+        ui.permitir_menu = True
+        llamadas = []
+        ui.al_despertar = lambda: llamadas.append(1) or True
+        ui.pausa(0.15, "{s}")
+        self.assertEqual(llamadas, [1])
+        self.assertTrue(ui.permitir_menu)
+
 
 class TestNombreEnLaMesa(unittest.TestCase):
     def estado(self, rival):
