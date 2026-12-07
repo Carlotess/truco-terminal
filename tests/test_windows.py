@@ -150,13 +150,13 @@ class TestSondaVTWindows(unittest.TestCase):
         self.assertEqual(resp, b"")
         self.assertEqual(fake.modo, 0x0007)
 
-    def test_detectar_sin_soporte_vt_degrada_a_bloques_sin_imprimir_sonda(self):
+    def test_detectar_sin_soporte_vt_usa_sixel_sin_imprimir_sonda(self):
         fake = _FakeKernel32Consola(chunks=[], vt_in_ok=False)
         salida = io.StringIO()
         with mock.patch("msvcrt.get_osfhandle", return_value=100), \
              mock.patch.object(ci, "_kernel32_windows", return_value=fake):
             modo, _ = ci.detectar(0, salida, {"TERM": "xterm-256color"})
-        self.assertEqual(modo, "bloques")
+        self.assertEqual(modo, "sixel")
         self.assertEqual(salida.getvalue(), "")             # no escribió basura VT
 
     def test_consultar_tamano_celda_csi16t(self):
@@ -186,7 +186,7 @@ class TestSondaVTWindows(unittest.TestCase):
 
 
 class TestCrearMotorYUTF8(unittest.TestCase):
-    def test_crear_motor_fallback_a_bloques_si_detectar_falla(self):
+    def test_crear_motor_fallback_a_sixel_si_detectar_falla(self):
         class TermConFallo(truco.Terminal):
             def __init__(self):
                 super().__init__(io.StringIO(), io.StringIO())
@@ -199,7 +199,7 @@ class TestCrearMotorYUTF8(unittest.TestCase):
         with mock.patch.object(ci, "detectar", side_effect=OSError("WinError 10038")):
             m = truco.crear_motor(t, "auto")
         self.assertIsNotNone(m)
-        self.assertEqual(m.modo, "bloques")
+        self.assertEqual(m.modo, "sixel")
 
     @unittest.skipUnless(os.name == "nt", "ruta Sixel de Windows")
     def test_crear_motor_sixel_usa_consultar_tamano_celda(self):

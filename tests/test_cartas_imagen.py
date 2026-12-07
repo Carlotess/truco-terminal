@@ -1,4 +1,4 @@
-"""Tests de las cartas con imagen (cartas_imagen.py) y su integración con el tablero."""
+"""Tests de las cartas ilustradas (cartas_imagen.py), la mesa 2x3 y ausencia de tecla C."""
 import io
 import os
 import re
@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import cartas_imagen as ci  # noqa: E402
 import truco  # noqa: E402
-from truco import Carta, Estado, ancho_visible, quitar_ansi  # noqa: E402
+from truco import Carta, Estado, ManoTruco, Partida, ancho_visible, quitar_ansi  # noqa: E402
 
 
 def decodificar_sixel(s, w, h):
@@ -54,7 +54,7 @@ def decodificar_sixel(s, w, h):
 BARAJA = ci.Baraja()
 
 
-def motor(modo, **kw):
+def motor(modo="sixel", **kw):
     kw.setdefault("celda", (8, 17))
     return ci.Motor(modo, baraja=BARAJA, cache_disco=False, sincronico=True, **kw)
 
@@ -63,10 +63,11 @@ def estado_mitad_de_mano():
     st = Estado()
     st.mano_cpu = [None, None]
     st.mano_jug = [Carta(1, "Espadas"), Carta(7, "Oros")]
-    st.mesa_cpu = Carta(12, "Copas")
-    st.mesa_jug = Carta(3, "Bastos")
+    st.mesa_cpu = [Carta(12, "Copas"), None, None]
+    st.mesa_jug = [Carta(3, "Bastos"), None, None]
     st.ganador_ronda = "J"
     st.rondas = ["J"]
+    st.num_ronda = 1
     st.mensaje = "¡Ganaste la ronda 1!"
     return st
 
@@ -87,41 +88,38 @@ class TestDatos(unittest.TestCase):
             for x in range(pw):
                 self.assertEqual(pix[y][x], chico[y * pw + x], (x, y))
 
-    def test_bloques_ocupan_la_caja_y_muestran_la_esquina(self):
-        for cols, filas in ((18, 12), (11, 7), (8, 5)):
-            lineas = ci.bloques(BARAJA, "12C", cols, filas, ("12", "\033[38;5;124m", "C"))
-            self.assertEqual(len(lineas), filas)
-            for l in lineas:
-                self.assertEqual(ancho_visible(l), cols, repr(l))
-            self.assertTrue(quitar_ansi(lineas[0]).startswith("12C"))
-            self.assertTrue(quitar_ansi(lineas[-1]).endswith("C12"))
-
-    def test_cuartos_de_bloque(self):
-        blanco, negro = (250, 250, 250), (5, 5, 5)
-        self.assertEqual(ci._celda((negro, blanco, negro, blanco))[0], "▐")
-        self.assertEqual(ci._celda((blanco, blanco, negro, negro))[0], "▀")
-        ch, cf, cb = ci._celda((blanco, negro, negro, negro))
-        self.assertEqual((ch, cf, cb), ("▘", blanco, negro))
+    def test_solo_skin_ilustrado_sin_bloques_ni_ascii(self):
+        self.assertEqual(ci.MODOS, ["kitty", "sixel"])
+        self.assertFalse(hasattr(ci, "bloques"))
+        self.assertFalse(hasattr(ci.Motor, "rotar"))
+        self.assertFalse(hasattr(ci.Motor, "lineas_bloques"))
+        self.assertFalse(hasattr(truco, "render_carta"))
+        for invalido in ("bloques", "ascii", "texto"):
+            with self.assertRaises(ValueError):
+                motor(invalido)
 
 
 class TestSeleccionDeModo(unittest.TestCase):
-    def test_prioridad(self):
+    def test_prioridad_y_defecto_sixel(self):
         env = {"TERM": "xterm-256color"}
         self.assertEqual(ci.elegir_modo(True, True, env)[0], "kitty")
         self.assertEqual(ci.elegir_modo(False, True, env)[0], "sixel")
-        self.assertEqual(ci.elegir_modo(False, False, env)[0], "bloques")
-        self.assertEqual(ci.elegir_modo(False, False, {"TERM": "linux"})[0], "ascii")
+        self.assertEqual(ci.elegir_modo(False, False, env)[0], "sixel")
+        self.assertEqual(ci.elegir_modo(False, False, {"TERM": "linux"})[0], "sixel")
 
-    def test_tmux_y_ssh_caen_a_bloques(self):
+    def test_tmux_y_ssh_usan_sixel_sin_sonda(self):
         for env in ({"TMUX": "/tmp/tmux-1000/default,1,0", "TERM": "tmux-256color"},
                     {"TERM": "screen-256color"},
                     {"SSH_CONNECTION": "1.2.3.4 5 6.7.8.9 22", "TERM": "foot"}):
-            self.assertEqual(ci.elegir_modo(True, True, env)[0], "bloques", env)
+            self.assertEqual(ci.elegir_modo(True, True, env)[0], "sixel", env)
+        salida = io.StringIO()
+        modo, _ = ci.detectar(0, salida, {"TMUX": "x"})
+        self.assertEqual((modo, salida.getvalue()), ("sixel", ""))
 
     def test_detectar_con_respuestas_simuladas(self):
         casos = [(b"\033_Gi=31;OK\033\\\033[?62;22c", "kitty"),     # ghostty
-                 (b"\033[?62;4;22;28;52c", "sixel"),                # foot
-                 (b"\033[?62;22c", "bloques")]                      # sin imágenes
+                 (b"\033[?62;4;22;28;52c", "sixel"),                # foot / Windows Terminal
+                 (b"\033[?62;22c", "sixel")]                        # sin DA1 4: Sixel por defecto
         for resp, esperado in casos:
             r, w = os.pipe()
             os.write(w, resp)
@@ -133,63 +131,136 @@ class TestSeleccionDeModo(unittest.TestCase):
             self.assertIn("a=q", salida.getvalue())
             self.assertIn("\033[c", salida.getvalue())
 
-    def test_detectar_no_pregunta_en_tmux(self):
-        salida = io.StringIO()
-        modo, motivo = ci.detectar(0, salida, {"TMUX": "x"})
-        self.assertEqual((modo, salida.getvalue()), ("bloques", ""))
-
-    def test_rotar_solo_por_modos_disponibles(self):
-        m = motor("sixel")
-        self.assertEqual(m.disponibles, ["sixel", "bloques", "ascii"])
-        self.assertEqual([m.rotar() for _ in range(3)], ["bloques", "ascii", "sixel"])
-
 
 class TestTableroConImagenes(unittest.TestCase):
     def test_rectangular_y_proporcionado(self):
-        for modo in ("bloques", "sixel", "kitty"):
-            lineas, imagenes, (W, R, Wc, Rc) = truco.armar_tablero_img(
-                estado_mitad_de_mano(), "pie", 84, 45, motor(modo))
-            self.assertLessEqual(len(lineas), 45)
+        for modo in ("sixel", "kitty"):
+            lineas, imagenes, (W, R) = truco.armar_tablero(
+                estado_mitad_de_mano(), "pie", 96, 40, motor(modo))
+            self.assertLessEqual(len(lineas), 40)
             for l in lineas:
-                self.assertEqual(ancho_visible(l), 84, modo)
+                self.assertEqual(ancho_visible(l), 96, modo)
             # alto/ancho en píxeles cerca de la proporción del naipe (1.58)
             self.assertAlmostEqual(R * 17 / (W * 8), ci.ASPECTO_CARTA, delta=0.15)
-            self.assertEqual(len(imagenes), 0 if modo == "bloques" else 6, modo)
+            # 2 cartas en mesa (ronda 1) + 2 en tu mano = 4 imágenes
+            self.assertEqual(len(imagenes), 4, modo)
 
-    def test_achica_las_cartas_o_cae_al_ascii(self):
-        m = motor("bloques")
-        tamanos = [truco.armar_tablero_img(estado_mitad_de_mano(), "", 84, alto, m)[2][0]
-                   for alto in (45, 38, 32)]
-        self.assertEqual(tamanos, sorted(tamanos, reverse=True))
-        self.assertIsNone(truco.armar_tablero_img(estado_mitad_de_mano(), "", 84, 20, m))
-
-    def test_destaca_la_carta_ganadora(self):
+    def test_entra_en_tamanos_windows_terminal_y_avisa_si_es_chica(self):
+        m = motor("sixel", celda=(10, 20))
         st = estado_mitad_de_mano()
-        lineas, _, _ = truco.armar_tablero_img(st, "", 84, 45, motor("bloques"))
+        for cols, filas in ((120, 30), (100, 35), (110, 40), (120, 45), (84, 35), (66, 35)):
+            r = truco.armar_tablero(st, "pie", cols, filas, m)
+            self.assertIsNotNone(r, (cols, filas))
+            lineas, imgs, (W, R) = r
+            self.assertLessEqual(len(lineas), filas, (cols, filas))
+            ancho_esp = min(cols, truco.ANCHO_MAX)
+            self.assertTrue(all(ancho_visible(l) == ancho_esp for l in lineas), (cols, filas))
+            self.assertEqual(len(imgs), 4, (cols, filas))
+        tamanos = [truco.armar_tablero(st, "", 96, alto, m)[2][0] for alto in (45, 38, 30)]
+        self.assertEqual(tamanos, sorted(tamanos, reverse=True))
+        self.assertIsNone(truco.armar_tablero(st, "", 96, 20, m))
+        self.assertIsNone(truco.armar_tablero(st, "", 50, 40, m))
+
+    def test_destaca_ganadores_de_ronda_en_grilla(self):
+        st = estado_mitad_de_mano()
+        lineas, _, _ = truco.armar_tablero(st, "", 96, 40, motor("sixel"))
         texto = "\n".join(quitar_ansi(l) for l in lineas)
-        self.assertIn("▲ GANA VOS", texto)
+        self.assertIn("▼ GANA VOS", texto)
+        st.rondas = ["P"]
         st.ganador_ronda = "P"
-        lineas, _, _ = truco.armar_tablero_img(st, "", 84, 45, motor("bloques"))
+        lineas, _, _ = truco.armar_tablero(st, "", 96, 40, motor("sixel"))
         self.assertIn("= PARDA =", "\n".join(quitar_ansi(l) for l in lineas))
 
-    def test_sixel_pendiente_se_ve_en_bloques(self):
+    def test_sixel_asincrono_reserva_espacio_y_dibuja_al_terminar(self):
         m = ci.Motor("sixel", baraja=BARAJA, cache_disco=False, celda=(8, 17))   # asíncrono
-        lineas, imagenes, _ = truco.armar_tablero_img(estado_mitad_de_mano(), "", 84, 45, m)
-        self.assertEqual(imagenes, [])          # nada listo todavía: todo en bloques
-        texto = "".join(lineas)
-        self.assertIn("▀", texto)
+        lineas, imagenes, _ = truco.armar_tablero(estado_mitad_de_mano(), "", 96, 40, m)
+        self.assertEqual(imagenes, [])          # aún calculando: espacio limpio sin bloques
+        self.assertNotIn("▀", "".join(lineas))
         fin = time.monotonic() + 10
         while m.trabajo.ocupado() and time.monotonic() < fin:
             time.sleep(0.05)
         time.sleep(0.2)
-        _, imagenes, _ = truco.armar_tablero_img(estado_mitad_de_mano(), "", 84, 45, m)
-        self.assertEqual(len(imagenes), 6)
+        _, imagenes, _ = truco.armar_tablero(estado_mitad_de_mano(), "", 96, 40, m)
+        self.assertEqual(len(imagenes), 4)
+
+
+class TestMesa2x3(unittest.TestCase):
+    def test_slots_vacios_y_progresion_3_rondas_y_nueva_mano(self):
+        m_img = motor("sixel", celda=(10, 20))
+        p = Partida()
+        cj = [Carta(3, "Espadas"), Carta(4, "Oros"), Carta(1, "Espadas")]
+        cc = [Carta(12, "Copas"), Carta(7, "Espadas"), Carta(2, "Bastos")]
+        mano = ManoTruco(p, "C", cj, cc)
+        st = Estado()
+
+        # Inicio de mano: los 6 lugares arrancan vacíos y se ven 3 cartas en mano
+        truco._vista(st, p, mano)
+        self.assertEqual(st.mesa_cpu, [None, None, None])
+        self.assertEqual(st.mesa_jug, [None, None, None])
+        lineas, imgs, (W, R) = truco.armar_tablero(st, "", 100, 35, m_img)
+        texto = "\n".join(quitar_ansi(l) for l in lineas)
+        for etiqueta in ("1ª RONDA", "2ª RONDA", "3ª RONDA", "CPU 1ª", "CPU 2ª", "CPU 3ª",
+                         "VOS 1ª", "VOS 2ª", "VOS 3ª"):
+            self.assertIn(etiqueta, texto)
+        self.assertEqual(len(imgs), 3)  # solo las 3 cartas de TUS CARTAS
+
+        # Ronda 1: CPU juega 12C, VOS juega 3E -> gana VOS
+        mano.accion("C", "jugar:0")
+        mano.accion("J", "jugar:0")
+        truco._vista(st, p, mano, ultima_baza=True)
+        self.assertEqual(st.mesa_cpu[0], cc[0])
+        self.assertEqual(st.mesa_jug[0], cj[0])
+        self.assertIsNone(st.mesa_cpu[1])
+        self.assertIsNone(st.mesa_jug[1])
+        _, imgs_r1, (W, R) = truco.armar_tablero(st, "", 100, 35, m_img)
+        self.assertEqual(len(imgs_r1), 4)  # 2 en mesa + 2 en mano
+
+        # Ronda 2: VOS juega 4O, CPU juega 7E -> gana CPU; ronda 1 sigue visible
+        mano.accion("J", "jugar:0")
+        mano.accion("C", "jugar:0")
+        truco._vista(st, p, mano, ultima_baza=True)
+        self.assertEqual(st.mesa_cpu[:2], [cc[0], cc[1]])
+        self.assertEqual(st.mesa_jug[:2], [cj[0], cj[1]])
+        _, imgs_r2, _ = truco.armar_tablero(st, "", 100, 35, m_img)
+        self.assertEqual(len(imgs_r2), 5)  # 4 en mesa + 1 en mano
+
+        # Ronda 3: CPU juega 2B, VOS juega 1E -> las 6 cartas visibles en 2x3
+        mano.accion("C", "jugar:0")
+        mano.accion("J", "jugar:0")
+        truco._vista(st, p, mano, ultima_baza=True)
+        self.assertEqual(st.mesa_cpu, cc)
+        self.assertEqual(st.mesa_jug, cj)
+        lineas_r3, imgs_r3, (W, R) = truco.armar_tablero(st, "", 100, 35, m_img)
+        col_panel = truco._col_panel(min(100, truco.ANCHO_MAX))
+        cartas_r3 = [(f, c, seq) for f, c, seq in imgs_r3 if c < col_panel]
+        palitos_r3 = [(f, c, seq) for f, c, seq in imgs_r3 if c >= col_panel]
+        self.assertEqual(len(cartas_r3), 6)  # las 6 cartas en la mesa (0 en mano)
+        self.assertEqual(len(palitos_r3), 1)  # +1 punto en el anotador
+
+        # Verificar disposición exacta 2 filas (CPU arriba, VOS abajo) x 3 columnas
+        filas_unicas = sorted({f for f, _, _ in cartas_r3})
+        self.assertEqual(len(filas_unicas), 2)
+        f_cpu, f_vos = filas_unicas
+        self.assertGreaterEqual(f_vos - f_cpu, R + 1)  # sin solapamiento vertical
+        cols_cpu = sorted(c for f, c, _ in cartas_r3 if f == f_cpu)
+        cols_vos = sorted(c for f, c, _ in cartas_r3 if f == f_vos)
+        self.assertEqual(len(cols_cpu), 3)
+        self.assertEqual(cols_cpu, cols_vos)           # 3 columnas alineadas
+        for i in range(2):
+            self.assertGreaterEqual(cols_cpu[i + 1] - cols_cpu[i], W + 2)
+        self.assertTrue(all(c + W < col_panel for c in cols_cpu))
+
+        # Nueva mano: limpia los 6 lugares
+        mano2 = ManoTruco(p, "J", cj, cc)
+        truco._vista(st, p, mano2)
+        self.assertEqual(st.mesa_cpu, [None, None, None])
+        self.assertEqual(st.mesa_jug, [None, None, None])
 
 
 class TerminalFalsa(truco.Terminal):
     """Terminal interactiva simulada: guarda lo escrito y el tamaño se puede cambiar."""
 
-    def __init__(self, cols=100, filas=48):
+    def __init__(self, cols=100, filas=40):
         super().__init__(io.StringIO(""), io.StringIO())
         self.interactiva = True
         self.cols, self.filas = cols, filas
@@ -207,12 +278,42 @@ class TerminalFalsa(truco.Terminal):
         return v
 
 
-class TestLimpieza(unittest.TestCase):
-    def interfaz(self, modo):
+class TestLimpiezaYTeclaC(unittest.TestCase):
+    def interfaz(self, modo="sixel"):
         t = TerminalFalsa()
         m = motor(modo)
         st = estado_mitad_de_mano()
         return t, m, truco.Interfaz(t, st, None, m)
+
+    def test_tecla_c_no_existe_ni_aparece_en_hud(self):
+        t, m, ui = self.interfaz("sixel")
+        ui.dibujar("[1-2] Jugar  [M] Mazo")
+        f = quitar_ansi(t.escrito())
+        self.assertNotIn("[C]", f)
+        self.assertNotIn("cartas sixel", f)
+        # Pulsar 'C' en pedir() se ignora como tecla inválida sin cambiar modo ni romper render
+        teclas = iter(["C", "1"])
+        t.leer_tecla = lambda: next(teclas)
+        elegida = ui.pedir("[1-2] Jugar  [M] Mazo", {"1", "2", "M"})
+        self.assertEqual(elegida, "1")
+        self.assertEqual(m.modo, "sixel")
+        salida = quitar_ansi(t.escrito())
+        self.assertNotIn("[C]", salida)
+        self.assertIn("Tecla inválida (C)", salida)
+
+    def test_cli_rechaza_bloques_ascii_y_help_limpio(self):
+        from unittest import mock
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf), self.assertRaises(SystemExit) as cm:
+            truco.main(["--help"])
+        self.assertEqual(cm.exception.code, 0)
+        ayuda = buf.getvalue().lower()
+        self.assertNotIn("bloques", ayuda)
+        self.assertNotIn("ascii", ayuda)
+        self.assertNotIn("[c]", ayuda)
+        for invalido in ("bloques", "ascii"):
+            with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                truco.main(["--cartas", invalido])
 
     def test_kitty_borra_antes_de_colocar_y_no_retransmite(self):
         t, m, ui = self.interfaz("kitty")
@@ -224,38 +325,27 @@ class TestLimpieza(unittest.TestCase):
         f2 = t.escrito()
         self.assertNotIn("a=t", f2)                         # ya transmitidas
         self.assertTrue(f2.index(ci.KITTY_BORRAR_COLOCACIONES) < f2.index("a=p"))
-        self.assertEqual(f2.count("a=p"), 6)
+        self.assertEqual(f2.count("a=p"), 4)
         # al jugar una carta hay una imagen menos y nada viejo queda colocado
         ui.st.mano_jug.pop()
         ui.dibujar("pie")
         f3 = t.escrito()
-        self.assertEqual(f3.count("a=p"), 5)
+        self.assertEqual(f3.count("a=p"), 3)
         self.assertTrue(f3.index(ci.KITTY_BORRAR_COLOCACIONES) < f3.index("a=p"))
 
     def test_redimensionar_limpia_la_pantalla(self):
-        for modo in ("kitty", "sixel", "bloques"):
+        for modo in ("kitty", "sixel"):
             t, m, ui = self.interfaz(modo)
             ui.dibujar("pie")
             self.assertNotIn("\033[2J", t.escrito())
             ui.dibujar("pie")
             self.assertNotIn("\033[2J", t.escrito())
-            t.cols, t.filas = 90, 40                         # SIGWINCH
+            t.cols, t.filas = 90, 34                         # resize
             ui.dibujar("pie")
             f = t.escrito()
             self.assertIn("\033[2J", f, modo)
             if modo == "kitty":                              # se retransmiten tras limpiar
                 self.assertTrue(f.index("\033[2J") < f.index("a=t") < f.index("a=p"))
-
-    def test_cambiar_de_modo_limpia_y_quita_imagenes(self):
-        t, m, ui = self.interfaz("kitty")
-        ui.dibujar("pie")
-        t.escrito()
-        m.rotar()                                           # kitty -> bloques
-        ui.dibujar("pie")
-        f = t.escrito()
-        self.assertIn("\033[2J", f)
-        self.assertIn(ci.KITTY_BORRAR_COLOCACIONES, f)
-        self.assertNotIn("a=p", f)
 
     def test_sixel_se_reescribe_en_cada_frame(self):
         t, m, ui = self.interfaz("sixel")
@@ -263,7 +353,7 @@ class TestLimpieza(unittest.TestCase):
         t.escrito()
         ui.dibujar("pie")
         f = t.escrito()
-        self.assertEqual(f.count("\033P0;1;0q"), 6)
+        self.assertEqual(f.count("\033P0;1;0q"), 4)
         self.assertTrue(f.index("\033[H") < f.index("\033P"))   # texto primero, imágenes encima
 
     def test_al_salir_borra_imagenes_kitty_y_la_pantalla_alternativa(self):
@@ -280,7 +370,7 @@ class TestLimpieza(unittest.TestCase):
 
 class TestTiempos(unittest.TestCase):
     def test_frame_en_caliente_rapido(self):
-        for modo in ("bloques", "kitty", "sixel"):
+        for modo in ("kitty", "sixel"):
             t = TerminalFalsa()
             ui = truco.Interfaz(t, estado_mitad_de_mano(), None, motor(modo))
             ui.dibujar("pie")

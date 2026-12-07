@@ -13,7 +13,7 @@ import anotador
 
 try:
     import cartas_imagen
-except ImportError:          # sin el módulo de imágenes: solo cartas de texto
+except ImportError:
     cartas_imagen = None
 
 # ==========================================
@@ -25,9 +25,6 @@ BOLD = "\033[1m"
 # Fondos
 BG_FELT = "\033[48;5;22m"       # Verde paño oscuro
 BG_HEADER = "\033[48;5;234m"    # Gris carbón
-BG_CARD = "\033[48;5;230m"      # Marfil / Crema naipe español
-BG_BACK = "\033[48;5;18m"       # Azul dorso de carta
-BG_SLOT = "\033[48;5;28m"       # Verde ranura de mesa
 
 # Textos
 FG_WHITE = "\033[38;5;255m"
@@ -36,18 +33,6 @@ FG_RED = "\033[38;5;203m"
 FG_GREEN = "\033[38;5;84m"
 FG_CYAN = "\033[38;5;51m"
 FG_GRAY = "\033[38;5;250m"
-FG_BACK = "\033[38;5;117m"
-FG_MARCO = "\033[38;5;94m"      # Marco marrón de la carta
-BG_ORO = "\033[48;5;178m"        # Marco dorado de las cartas bravas
-FG_MARCO_BRAVA = "\033[38;5;52m"  # Líneas del marco bravo (granate oscuro)
-
-# Colores por palo (todos con contraste >= 4.5:1 sobre el marfil 230)
-COLOR_PALO = {
-    "Espadas": "\033[38;5;19m",   # Azul cobalto (#0000af)
-    "Bastos":  "\033[38;5;22m",   # Verde bosque (#005f00)
-    "Oros":    "\033[38;5;130m",  # Ámbar oscuro (#af5f00)
-    "Copas":   "\033[38;5;124m",  # Rojo carmesí (#af0000)
-}
 
 # ==========================================
 # ANCHO VISIBLE (sin códigos ANSI)
@@ -90,22 +75,6 @@ def recortar(texto, ancho):
             break
         salida += ch
     return salida + "…"
-
-
-def _recortar_ansi(texto, ancho):
-    """Las primeras `ancho` columnas de `texto` (de ancho simple), con sus secuencias ANSI."""
-    salida, falta, i = [], ancho, 0
-    for m in _ANSI_RE.finditer(texto):
-        trozo = texto[i:m.start()][:falta]
-        falta -= len(trozo)
-        salida.append(trozo)
-        if not falta:
-            break
-        salida.append(m.group())
-        i = m.end()
-    else:
-        salida.append(texto[i:][:falta])
-    return "".join(salida)
 
 
 # ==========================================
@@ -155,221 +124,6 @@ class Carta:
 
     def __repr__(self):
         return f"Carta({self.numero}, {self.palo!r})"
-
-
-# ==========================================
-# DIBUJO DE CARTAS (17 x 11)
-# ==========================================
-CARTA_ANCHO = 17           # con marco
-CARTA_ALTO = 11
-INTERIOR = CARTA_ANCHO - 2  # 15 columnas útiles
-FILAS_ARTE = 7             # entre la etiqueta superior y la inferior
-
-# Símbolo chico (pip) de cada palo, 3 columnas.
-PIP = {
-    "Espadas": "+=>",   # empuñadura, hoja, punta
-    "Bastos":  "o=O",   # mango fino y cabeza nudosa
-    "Oros":    "(@)",   # moneda
-    "Copas":   "\\_/",  # copa
-}
-
-# Columnas (dentro de las 15 interiores) donde empieza cada pip.
-_COL = {"I": 2, "C": 6, "D": 10}
-
-# Disposición de pips por número: fila del arte -> columnas ocupadas.
-# Inspirada en la baraja española: dos columnas laterales y la central.
-DISPOSICION = {
-    2: {1: "C", 5: "C"},
-    3: {0: "C", 3: "C", 6: "C"},
-    4: {1: "ID", 5: "ID"},
-    5: {0: "ID", 3: "C", 6: "ID"},
-    6: {0: "ID", 3: "ID", 6: "ID"},
-    7: {0: "ID", 2: "C", 4: "ID", 6: "ID"},
-}
-
-# Anchos (1): dibujos grandes y distintivos.
-ANCHOS = {
-    "Espadas": [
-        "/\\",
-        "/##\\",
-        "|##|",
-        "|##|",
-        "o===####===o",
-        "|##|",
-        "(())",
-    ],
-    "Bastos": [
-        ".-^^-.",
-        "( o  o )",
-        "\\ oo /",
-        "|o |",
-        "| o|",
-        "|o |",
-        "\\__/",
-    ],
-    "Oros": [
-        ".-----.",
-        ".'  ___  '.",
-        "|  /   \\  |",
-        "| | (@) | |",
-        "|  \\___/  |",
-        "'.       .'",
-        "'-----'",
-    ],
-    "Copas": [
-        ".---------.",
-        "\\ ~~~~~~~ /",
-        "\\       /",
-        "'-._.-'",
-        "| |",
-        "_| |_",
-        "[_____]",
-    ],
-}
-
-# Figuras: sota (10), caballo (11), rey (12).
-# Cada figura es un cuerpo de 9 columnas (filas 0-5) que extiende el brazo
-# hacia la derecha y sostiene el objeto de su palo (5 columnas + 1 de margen). La fila 6
-# lleva el nombre. El pip de la esquina nunca se repite dentro del dibujo.
-CUERPOS = {
-    10: (3, [                # (fila del brazo, líneas)
-        "   .~~.  ",
-        "  (o o)  ",
-        "   \\-/   ",
-        "  /|=|\\__",
-        "   |=|   ",
-        "   / \\   ",
-    ]),
-    11: (1, [
-        "    (o)  ",
-        "    /|\\__",
-        "  _/_|_\\ ",
-        " <o\\____)",
-        "   || || ",
-        "   ^^ ^^ ",
-    ]),
-    12: (3, [
-        "  |\\/\\/| ",
-        "  (o o)  ",
-        "  \\|||/  ",
-        "  /|=|\\__",
-        "  || ||  ",
-        "  /___\\  ",
-    ]),
-}
-NOMBRE_FIGURA = {10: "SOTA", 11: "CABALLO", 12: "REY"}
-
-# Objeto que sostiene cada figura: (fila por donde se agarra, líneas de 5 cols)
-OBJETOS = {
-    "Espadas": (3, ["  ^  ", "  |  ", "  |  ", "-=+=-", "  o  "]),
-    "Bastos":  (3, [" .-. ", "(o o)", " \\o/ ", " |o| ", " | | ", " '-' "]),
-    "Oros":    (1, [" .-. ", "( @ )", " '-' "]),
-    "Copas":   (2, ["\\~~~/", " \\ / ", "  Y  ", " _|_ "]),
-}
-
-# Cartas bravas: llevan marco doble dorado.
-BRAVAS = {(1, "Espadas"), (1, "Bastos"), (7, "Espadas"), (7, "Oros")}
-
-
-def figura(numero, palo):
-    fila_brazo, cuerpo = CUERPOS[numero]
-    agarre, objeto = OBJETOS[palo]
-    desde = min(max(0, fila_brazo - agarre), len(cuerpo) - len(objeto))
-    filas = []
-    for f, linea in enumerate(cuerpo):
-        o = f - desde
-        filas.append(linea + (objeto[o] if 0 <= o < len(objeto) else " " * 5) + " ")
-    filas.append(NOMBRE_FIGURA[numero].center(INTERIOR))
-    return filas
-
-
-def _centrar_cada(lineas, ancho=INTERIOR):
-    return [rellenar(l, ancho, "centro") for l in lineas]
-
-
-def arte_carta(numero, palo):
-    """Devuelve FILAS_ARTE líneas de exactamente INTERIOR columnas visibles."""
-    pip = PIP[palo]
-    if numero == 1:
-        return _centrar_cada(ANCHOS[palo])
-    if numero in CUERPOS:
-        return figura(numero, palo)
-    filas = []
-    disposicion = DISPOSICION[numero]
-    for f in range(FILAS_ARTE):
-        fila = [" "] * INTERIOR
-        for pos in disposicion.get(f, ""):
-            c = _COL[pos]
-            fila[c:c + len(pip)] = list(pip)
-        filas.append("".join(fila))
-    return filas
-
-
-def _etiqueta(numero):
-    return {1: "1", 10: "10", 11: "11", 12: "12"}.get(numero, str(numero))
-
-
-def render_carta(carta, oculta=False, vacia=False):
-    """Genera una carta de CARTA_ALTO líneas x CARTA_ANCHO columnas visibles."""
-    borde_sup = "┌" + "─" * INTERIOR + "┐"
-    borde_inf = "└" + "─" * INTERIOR + "┘"
-
-    if vacia:
-        c = BG_SLOT + FG_GRAY
-        sup = "╭" + "╌" * INTERIOR + "╮"
-        inf = "╰" + "╌" * INTERIOR + "╯"
-        medio = [" " * INTERIOR] * (CARTA_ALTO - 2)
-        medio[(CARTA_ALTO - 2) // 2] = "MESA".center(INTERIOR)
-        cuerpo = [sup] + ["┆" + m + "┆" for m in medio] + [inf]
-        return [f"{c}{l}{RESET}" for l in cuerpo]
-
-    if oculta:
-        c = BG_BACK + FG_BACK
-        trama = [
-            "╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳",
-            "╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳",
-            "╳╳┌─────────┐╳╳",
-            "╳╳│         │╳╳",
-            "╳╳│  TRUCO  │╳╳",
-            "╳╳│         │╳╳",
-            "╳╳└─────────┘╳╳",
-            "╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳",
-            "╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳",
-        ]
-        cuerpo = [borde_sup] + ["│" + t + "│" for t in trama] + [borde_inf]
-        return [f"{c}{l}{RESET}" for l in cuerpo]
-
-    fg = COLOR_PALO[carta.palo]
-    marco = BG_CARD + FG_MARCO
-    v = "│"
-    if (carta.numero, carta.palo) in BRAVAS:
-        marco = BG_ORO + FG_MARCO_BRAVA + BOLD
-        v = "║"
-        borde_sup = "╔" + "═" * INTERIOR + "╗"
-        borde_inf = "╚" + "═" * INTERIOR + "╝"
-    tinta = BG_CARD + fg + BOLD
-    num = _etiqueta(carta.numero)
-    pip = PIP[carta.palo]
-    sup = f" {num:<2}{' ' * (INTERIOR - 6 - 1)}{pip} "
-    inf = f" {pip}{' ' * (INTERIOR - 6 - 1)}{num:>2} "
-    arte = arte_carta(carta.numero, carta.palo)
-    lineas = [f"{marco}{borde_sup}{RESET}"]
-    for interior in [sup] + arte + [inf]:
-        lineas.append(f"{marco}{v}{RESET}{tinta}{interior}{RESET}{marco}{v}{RESET}")
-    lineas.append(f"{marco}{borde_inf}{RESET}")
-    return lineas
-
-
-def render_dorso_mini(n):
-    """Mano de la CPU en modo compacto: una sola línea."""
-    return "  ".join(f"{BG_BACK}{FG_BACK}[╳╳╳]{RESET}" for _ in range(n))
-
-
-def combinar_cartas_horizontal(lista_cartas_render, separacion="    "):
-    if not lista_cartas_render:
-        return []
-    alto = len(lista_cartas_render[0])
-    return [separacion.join(c[f] for c in lista_cartas_render) for f in range(alto)]
 
 
 # ==========================================
@@ -428,13 +182,19 @@ def ganador_de_mano(rondas, mano):
 
 
 # ==========================================
-# ESTADO Y DIBUJO DEL TABLERO
+# ESTADO Y DIBUJO DEL TABLERO (MESA 2x3 + SKIN ILUSTRADO)
 # ==========================================
-ANCHO_MAX = 84
+ANCHO_MAX = 96
 ANCHO_MIN = 66
 META = 30            # partida por defecto: 15 malas y 15 buenas (--a 15 para la corta)
-ANCHO_LATERAL = anotador.ANCHO + 2     # anotador fuera del paño: panel y un margen por lado
 NOMBRES_APUESTA = {1: "1 pt (Simple)", 2: "2 pts (TRUCO)", 3: "3 pts (RETRUCO)", 4: "4 pts (VALE 4)"}
+
+FG_ORO = "\033[38;5;220m"
+BG_ORO_BARRA = "\033[48;5;178m"
+FG_TINTA = "\033[38;5;16m"
+LABEL_MESA = 5               # columnas para la etiqueta de fila ("MESA" / "CPU" / "VOS")
+ASPECTO_DEFECTO = 17 / 8     # proporción alto/ancho de celda cuando no hay motor gráfico
+ASPECTO_CARTA_DEFECTO = cartas_imagen.ASPECTO_CARTA if cartas_imagen is not None else 1.58
 
 
 class Estado:
@@ -451,11 +211,11 @@ class Estado:
         self.envido_jug = 0
         self.mano_cpu = []
         self.mano_jug = []
-        self.mesa_cpu = None
-        self.mesa_jug = None
+        self.mesa_cpu = [None, None, None]   # 3 lugares (rondas 1, 2, 3) fila superior
+        self.mesa_jug = [None, None, None]   # 3 lugares (rondas 1, 2, 3) fila inferior
         self.mensaje = ""
         self.cantado = ""            # canto esperando respuesta (ej. "¿RETRUCO?")
-        self.ganador_ronda = None    # "J", "C" o "P" cuando la mesa muestra una ronda cerrada
+        self.ganador_ronda = None    # "J", "C" o "P" cuando la mesa acaba de cerrar una ronda
         self.cartel = ""             # aviso grande de fin de mano / partido
 
 
@@ -465,34 +225,42 @@ def _fila(contenido, bg, ancho, alinear="izq", fg=""):
     return f"{bg}{fg}{rellenar(contenido, ancho, alinear)}{RESET}"
 
 
-def _bloque_cartas(cartas, ancho, sep=4):
-    lineas = combinar_cartas_horizontal(cartas, " " * sep)
-    return [_fila(l, BG_FELT, ancho, "centro") for l in lineas]
-
-
-def _filas_cabecera(st, ancho):
+def _fila_titulo(st, ancho):
     mano_txt = "VOS" if st.es_mano else "CPU"
     header = (f" TRUCO ARGENTINO │ VOS: {st.pts_jug}/{st.meta} │ CPU: {st.pts_cpu}/{st.meta}"
               f" │ MANO: {mano_txt} │ {NOMBRES_APUESTA[st.nivel_truco]}"
               + (f" │ {st.cantado}" if st.cantado else "") + " ")
     if ancho_visible(header) > ancho:
         header = header.replace(" TRUCO ARGENTINO │", "", 1)   # que el canto se lea entero
-    filas = [_fila(recortar(header, ancho), BG_HEADER, ancho, "centro", FG_GOLD + BOLD)]
+    return _fila(recortar(header, ancho), BG_HEADER, ancho, "centro", FG_GOLD + BOLD)
+
+
+def _fila_rondas_y_cpu(st, ancho):
+    """Barra compacta de rondas y cartas restantes de la CPU, ajustada a `ancho`."""
     badges = []
+    badges_cortos = []
     for i in range(3):
         if i < len(st.rondas):
             r = st.rondas[i]
             if r == "J":
                 badges.append(f"{FG_GREEN}[R{i+1}: VOS]")
+                badges_cortos.append(f"{FG_GREEN}[{i+1}:V]")
             elif r == "C":
                 badges.append(f"{FG_RED}[R{i+1}: CPU]")
+                badges_cortos.append(f"{FG_RED}[{i+1}:C]")
             else:
                 badges.append(f"{FG_GOLD}[R{i+1}: PARDA]")
+                badges_cortos.append(f"{FG_GOLD}[{i+1}:P]")
         else:
             badges.append(f"{FG_GRAY}[R{i+1}: ---]")
-    estado_rondas = f"  Ronda {st.num_ronda}/3  │  " + "  ".join(badges)
-    filas.append(_fila(estado_rondas, BG_FELT, ancho, "izq", FG_WHITE))
-    return filas
+            badges_cortos.append(f"{FG_GRAY}[{i+1}:-]")
+    n_cpu = len(st.mano_cpu)
+    fichas = " ".join(["▪"] * n_cpu) if n_cpu else "—"
+    largo = f"  Ronda {st.num_ronda}/3 │ " + " ".join(badges) + f" {FG_WHITE}│ {FG_CYAN}{BOLD}CPU: {fichas}{RESET}"
+    if ancho_visible(largo) <= ancho:
+        return _fila(largo, BG_FELT, ancho, "izq", FG_WHITE)
+    corto = f" R{st.num_ronda}/3 │ " + " ".join(badges_cortos) + f" {FG_WHITE}│ {FG_CYAN}{BOLD}CPU:{n_cpu}{RESET}"
+    return _fila(corto, BG_FELT, ancho, "izq", FG_WHITE)
 
 
 def _filas_pie(st, pie, ancho):
@@ -518,112 +286,6 @@ def _tira_anotador(st, ancho):
     return anotador.tira(pts, previos, st.meta, ancho)
 
 
-def _con_panel_afuera(st, frame, ancho):
-    """Agrega el anotador a la derecha del tablero, o None si no entra a lo alto."""
-    pts, previos = _anotado(st)
-    r = anotador.panel(pts, previos, st.meta, len(frame) - 4)      # sin título ni pie
-    if r is None:
-        return None
-    panel = r[0]
-    salida = []
-    for i, linea in enumerate(frame):
-        fondo = BG_HEADER if i == 0 or i >= len(frame) - 3 else BG_FELT
-        if 1 <= i <= len(panel):
-            salida.append(f"{linea}{fondo} {panel[i - 1]}{fondo} {RESET}")
-        else:
-            salida.append(f"{linea}{fondo}{' ' * ANCHO_LATERAL}{RESET}")
-    return salida
-
-
-def armar_tablero(st, pie="", ancho=ANCHO_MAX, alto=45):
-    """Arma el frame completo como lista de líneas. Se adapta al alto disponible.
-
-    Devuelve None si la terminal es demasiado chica.
-    """
-    if ancho < ANCHO_MIN:
-        return None
-    lateral = ancho >= ANCHO_MAX + ANCHO_LATERAL
-    ancho = min(ancho, ANCHO_MAX)
-
-    def separador():
-        return ("SEP", _fila("", BG_FELT, ancho))
-
-    filas = _filas_cabecera(st, ancho)
-
-    # Mano CPU (completa o compacta según el alto)
-    cpu_titulo = _fila("MANO DE LA CPU", BG_FELT, ancho, "centro", FG_CYAN + BOLD)
-    if st.mano_cpu:
-        cpu_grande = _bloque_cartas([render_carta(None, oculta=True) for _ in st.mano_cpu], ancho)
-    else:
-        cpu_grande = _bloque_cartas([render_carta(None, vacia=True)], ancho)
-    cpu_mini = [_fila(f"MANO DE LA CPU:  {render_dorso_mini(len(st.mano_cpu)) or '(sin cartas)'}",
-                      BG_FELT, ancho, "centro", FG_CYAN + BOLD)]
-
-    resto = [separador()]
-    # Mesa
-    w = CARTA_ANCHO
-    gana = {"J": ("CPU", "VOS ▲ GANA"), "C": ("CPU ▲ GANA", "VOS"), "P": ("PARDA", "PARDA")}
-    n_cpu, n_vos = gana.get(st.ganador_ronda, ("CPU", "VOS"))
-    titulo_mesa = n_cpu.center(w) + " " * 6 + n_vos.center(w)
-    resto.append(_fila(titulo_mesa, BG_FELT, ancho, "centro", FG_GOLD + BOLD))
-    c_cpu = render_carta(st.mesa_cpu) if st.mesa_cpu else render_carta(None, vacia=True)
-    c_jug = render_carta(st.mesa_jug) if st.mesa_jug else render_carta(None, vacia=True)
-    resto += _bloque_cartas([c_cpu, c_jug], ancho, sep=6)
-    resto.append(separador())
-
-    # Mano del jugador
-    resto.append(_fila(f"TUS CARTAS  (Envido: {st.envido_jug} pts)", BG_FELT, ancho, "centro",
-                       FG_WHITE + BOLD))
-    if st.mano_jug:
-        resto += _bloque_cartas([render_carta(c) for c in st.mano_jug], ancho)
-        sep = 4
-        etiquetas = "".join(recortar(f"[{i}] {c.nombre_corto()}", w + sep).center(w + sep)
-                            for i, c in enumerate(st.mano_jug, 1))
-        resto.append(_fila(etiquetas, BG_FELT, ancho, "centro", FG_GOLD + BOLD))
-    else:
-        vacias = [_fila("", BG_FELT, ancho) for _ in range(CARTA_ALTO + 1)]
-        if st.cartel:
-            vacias[CARTA_ALTO // 2] = _fila(BG_ORO_BARRA + FG_TINTA + BOLD + f"  {st.cartel}  " + RESET,
-                                            BG_FELT, ancho, "centro")
-        resto += vacias
-    resto.append(separador())
-
-    abajo = _filas_pie(st, pie, ancho)
-
-    def ensamblar(cpu, quitar_sep):
-        cuerpo = [x for x in resto if not (quitar_sep and isinstance(x, tuple))]
-        cuerpo = [x[1] if isinstance(x, tuple) else x for x in cuerpo]
-        return filas + cpu + cuerpo + abajo
-
-    variantes = [ensamblar(cpu, quitar) for cpu, quitar in
-                 (([cpu_titulo] + cpu_grande, False), ([cpu_titulo] + cpu_grande, True),
-                  (cpu_mini, False), (cpu_mini, True))]
-    # anotador: al costado si sobra ancho; si no, compacto bajo el título; y en una
-    # ventana muy baja quedan solo los números de la barra de título
-    if lateral:
-        for frame in variantes:
-            if len(frame) <= alto:
-                completo = _con_panel_afuera(st, frame, ancho)
-                if completo:
-                    return completo
-    tira = _tira_anotador(st, ancho)
-    for frame in variantes:
-        if len(frame) + len(tira) <= alto:
-            return frame[:1] + tira + frame[1:]
-    return next((frame for frame in variantes if len(frame) <= alto), None)
-
-
-# ==========================================
-# TABLERO CON CARTAS DE IMAGEN (kitty, sixel o bloques)
-# ==========================================
-FG_ORO = "\033[38;5;220m"
-BG_ORO_BARRA = "\033[48;5;178m"
-FG_TINTA = "\033[38;5;16m"
-SEP_MANO = 4        # columnas entre cartas de la mano
-SEP_MESA = 8        # entre las dos cartas de la mesa (deja lugar al marco del ganador)
-SEP_DORSO = 2
-
-
 def _componer(ancho, piezas, fondo=BG_FELT):
     """Una fila: piezas [(columna, texto)] sobre el paño, sin superponerse."""
     salida = []
@@ -638,14 +300,16 @@ def _componer(ancho, piezas, fondo=BG_FELT):
     return "".join(salida) + RESET
 
 
-def _ranura(cols, filas):
-    """Lugar vacío de la mesa: contorno punteado."""
+def _ranura(cols, filas, etiqueta=""):
+    """Lugar vacío de la mesa 2x3: contorno punteado sutil con etiqueta centrada."""
     c = FG_GRAY
-    sup = c + "╭" + "╌" * (cols - 2) + "╮" + RESET
-    inf = c + "╰" + "╌" * (cols - 2) + "╯" + RESET
-    medio = [c + "┆" + " " * (cols - 2) + "┆" + RESET for _ in range(filas - 2)]
-    if medio:
-        medio[len(medio) // 2] = c + "┆" + "MESA".center(cols - 2) + "┆" + RESET
+    interior = cols - 2
+    sup = c + "╭" + "╌" * interior + "╮" + RESET
+    inf = c + "╰" + "╌" * interior + "╯" + RESET
+    medio = [c + "┆" + " " * interior + "┆" + RESET for _ in range(filas - 2)]
+    if medio and etiqueta:
+        txt = etiqueta if ancho_visible(etiqueta) <= interior else recortar(etiqueta, interior)
+        medio[len(medio) // 2] = c + "┆" + txt.center(interior) + "┆" + RESET
     return [sup] + medio + [inf]
 
 
@@ -653,140 +317,210 @@ def _col_panel(ancho):
     return ancho - anotador.ANCHO - 1
 
 
-def _alto_panel(ancho, w, r, rc):
-    """Filas libres a la derecha del paño (desde la de rondas) para el anotador."""
-    if (ancho - (2 * w + SEP_MESA)) // 2 + 2 * w + SEP_MESA >= _col_panel(ancho):
-        return 0                    # el marco de la mesa lo pisaría
-    filas = 7 + rc + r              # hasta el título "TUS CARTAS"
-    mano = 3 * w + 2 * SEP_MANO
-    derecha = (ancho - mano) // 2 + mano
-    if derecha < _col_panel(ancho):
-        filas += r                  # también al lado de tu mano
-        if derecha + SEP_MANO // 2 <= _col_panel(ancho):
-            filas += 1              # y de sus etiquetas
-    return filas
+def _filas_para(motor, cols):
+    if motor is not None:
+        return motor.filas_para(cols)
+    return max(3, round(cols * ASPECTO_CARTA_DEFECTO / ASPECTO_DEFECTO))
 
 
-def medidas_img(motor, ancho, alto, panel=0):
-    """(cols, filas, cols_dorso, filas_dorso) de las cartas más grandes que entran,
-    dejando `panel` filas libres a la derecha para el anotador."""
-    for w in range(22, 7, -1):
-        r = motor.filas_para(w)
-        wc = max(6, round(w * 0.6))
-        rc = motor.filas_para(wc)
-        if 3 * w + 2 * SEP_MANO > ancho or 2 * w + SEP_MESA + 4 > ancho:
-            continue
-        if 13 + rc + 2 * r <= alto and (not panel or _alto_panel(ancho, w, r, rc) >= panel):
-            return w, r, wc, rc
+def _sep_mesa(ancho_juego, w):
+    """Separación horizontal entre las 3 columnas de la mesa, o None si no entra."""
+    for sep in (4, 3, 2):
+        if LABEL_MESA + 3 * w + 2 * sep <= ancho_juego:
+            return sep
     return None
 
 
-def disposicion_img(motor, ancho, alto, meta):
+def medidas_tablero(motor, ancho_juego, alto):
+    """(cols, filas) de la carta más grande que entra en la mesa 2x3 + tu mano."""
+    for w in range(18, 5, -1):
+        r = _filas_para(motor, w)
+        if r < 4:
+            continue
+        if _sep_mesa(ancho_juego, w) is None:
+            continue
+        # 9 filas fijas (cabecera, rondas/CPU, títulos mesa, separador mesa, título mano,
+        # etiquetas mano, 3 de pie) + 3 filas de cartas (CPU mesa, VOS mesa, tus cartas).
+        if 9 + 3 * r <= alto:
+            return w, r
+    return None
+
+
+def disposicion_tablero(motor, ancho, alto, meta):
     """(medidas, dónde va el anotador: "panel", "tira" o None), o (None, None).
 
     Se prefiere el panel al costado salvo que obligue a achicar las cartas más que la tira."""
-    lado = medidas_img(motor, ancho, alto, anotador.alto_minimo(meta))
-    tira = medidas_img(motor, ancho, alto - 4)
+    alto_panel_min = anotador.alto_minimo(meta) + 4
+    lado = None
+    ancho_juego_panel = _col_panel(ancho) - 1
+    if alto >= alto_panel_min and ancho_juego_panel >= 30:
+        lado = medidas_tablero(motor, ancho_juego_panel, alto)
+    tira = medidas_tablero(motor, ancho, alto - 4)
     if lado and (not tira or lado[0] >= tira[0]):
         return lado, "panel"
     if tira:
         return tira, "tira"
-    return medidas_img(motor, ancho, alto), None
+    return medidas_tablero(motor, ancho, alto), None
 
 
-def armar_tablero_img(st, pie, ancho, alto, motor):
-    """Tablero con cartas de imagen. Devuelve (líneas, imágenes, medidas) o None si no entra.
+def _etiqueta_ronda_mesa(resultado, ancho, reciente=False):
+    """Indicador entre la fila CPU (arriba) y la fila VOS (abajo) para una ronda cerrada."""
+    if resultado == "C":
+        txt = "▲ GANA CPU" if ancho >= 10 else "▲ CPU"
+        color = BG_ORO_BARRA + FG_TINTA + BOLD if reciente else FG_RED + BOLD
+    elif resultado == "J":
+        txt = "▼ GANA VOS" if ancho >= 10 else "▼ VOS"
+        color = BG_ORO_BARRA + FG_TINTA + BOLD if reciente else FG_GREEN + BOLD
+    else:
+        txt = "= PARDA =" if ancho >= 9 else ("= PARDA" if ancho >= 7 else "PARDA")
+        color = BG_ORO_BARRA + FG_TINTA + BOLD if reciente else FG_GOLD + BOLD
+    return color + txt.center(ancho) + RESET
 
+
+def armar_tablero(st, pie="", ancho=ANCHO_MAX, alto=45, motor=None):
+    """Tablero unificado con mesa 2x3 (CPU arriba, VOS abajo, 3 rondas en columnas).
+
+    Devuelve (líneas, imágenes, medidas) o None si la terminal es demasiado chica.
     imágenes: [(fila, columna, secuencia)] a escribir después del texto (kitty/sixel)."""
     if ancho < ANCHO_MIN:
         return None
     ancho = min(ancho, ANCHO_MAX)
-    medidas, lugar = disposicion_img(motor, ancho, alto, st.meta)
+    medidas, lugar = disposicion_tablero(motor, ancho, alto, st.meta)
     if medidas is None:
         return None
-    W, R, Wc, Rc = medidas
-    filas = _filas_cabecera(st, ancho)
+    W, R = medidas
+    col_panel = _col_panel(ancho)
+    ancho_juego = col_panel - 1 if lugar == "panel" else ancho
+    alto_disp = alto - (4 if lugar == "tira" else 0)
+    hueco_mano = 1 if alto_disp >= 10 + 3 * R else 0
+
+    filas = [_fila_titulo(st, ancho)]
+    filas.append(_fila_rondas_y_cpu(st, ancho_juego))
     imagenes = []
 
     def carta_en(fila, col, carta, cols, rows):
-        """Texto de la caja (bloques o lugar reservado) y, si hay, la imagen encima."""
-        seq = motor.imagen(carta, cols, rows) if motor.modo in ("kitty", "sixel") else None
-        if seq:
-            imagenes.append((fila, col, seq))
-            return [" " * cols] * rows
-        color = COLOR_PALO[carta.palo] if carta is not None else ""
-        return motor.lineas_bloques(carta, cols, rows, color)
+        """Reserva la caja de texto y, si el motor gráfico tiene lista la carta, la coloca."""
+        if motor is not None:
+            seq = motor.imagen(carta, cols, rows)
+            if seq:
+                imagenes.append((fila, col, seq))
+        return [" " * cols] * rows
 
-    def banda(fila0, cajas, rows):
-        """cajas: [(col, líneas)] -> filas compuestas."""
-        return [_componer(ancho, [(c, lineas[i]) for c, lineas in cajas]) for i in range(rows)]
+    # --- Mesa 2x3: 2 filas (CPU arriba, VOS abajo) x 3 columnas (1ª, 2ª, 3ª ronda) ---
+    sep_mesa = _sep_mesa(ancho_juego, W)
+    ancho_mesa = LABEL_MESA + 3 * W + 2 * sep_mesa
+    x_mesa = (ancho_juego - ancho_mesa) // 2
+    cols_x = [x_mesa + LABEL_MESA + i * (W + sep_mesa) for i in range(3)]
 
-    # Mano de la CPU (dorsos)
-    filas.append(_fila("MANO DE LA CPU", BG_FELT, ancho, "centro", FG_CYAN + BOLD))
-    n = len(st.mano_cpu)
-    x0 = (ancho - (n * Wc + max(0, n - 1) * SEP_DORSO)) // 2
-    f0 = len(filas)
-    cajas = [(x0 + i * (Wc + SEP_DORSO), carta_en(f0, x0 + i * (Wc + SEP_DORSO), None, Wc, Rc))
-             for i in range(n)]
-    filas += banda(f0, cajas, Rc)
-    filas.append(_fila("", BG_FELT, ancho))
+    encabezados = [(x_mesa, FG_GOLD + BOLD + "MESA".ljust(LABEL_MESA) + RESET)]
+    for i in range(3):
+        titulo_col = f"{i + 1}ª RONDA" if W >= 8 else f"{i + 1}ª"
+        activa = (i + 1 == st.num_ronda) and (i >= len(st.rondas))
+        color_col = FG_GOLD + BOLD if activa else (FG_WHITE if i < len(st.rondas) else FG_GRAY)
+        encabezados.append((cols_x[i], color_col + titulo_col.center(W) + RESET))
+    filas.append(_componer(ancho_juego, encabezados))
 
-    # Mesa: carta de cada uno, con marco dorado para la que ganó la ronda
-    xm = (ancho - (2 * W + SEP_MESA)) // 2
-    pos = {"C": xm, "J": xm + W + SEP_MESA}
-    gano = st.ganador_ronda
-    arriba = [((pos["C"] + pos["J"] + W) // 2 - 2, FG_GOLD + BOLD + "MESA" + RESET)]
-    if gano in ("J", "C"):
-        arriba.append((pos[gano] - 1, FG_ORO + "▄" * (W + 2) + RESET))
-    filas.append(_componer(ancho, arriba))
-    f0 = len(filas)
-    cajas = []
-    for quien, carta in (("C", st.mesa_cpu), ("J", st.mesa_jug)):
-        cajas.append((pos[quien], carta_en(f0, pos[quien], carta, W, R) if carta else _ranura(W, R)))
-    marco = [(pos[gano] - 1, FG_ORO + "█" + RESET), (pos[gano] + W, FG_ORO + "█" + RESET)] \
-        if gano in ("J", "C") else []
-    filas += [_componer(ancho, [(c, l[i]) for c, l in cajas] + marco) for i in range(R)]
-    etiquetas = []
-    for quien, nombre in (("C", "CPU"), ("J", "VOS")):
-        if gano == quien:
-            etiquetas.append((pos[quien] - 1, BG_ORO_BARRA + FG_TINTA + BOLD
-                              + f"▲ GANA {nombre}".center(W + 2) + RESET))
-        elif gano == "P":
-            etiquetas.append((pos[quien], FG_GOLD + BOLD + "= PARDA =".center(W) + RESET))
+    mesa_cpu = list(st.mesa_cpu) if isinstance(st.mesa_cpu, (list, tuple)) else [st.mesa_cpu, None, None]
+    mesa_jug = list(st.mesa_jug) if isinstance(st.mesa_jug, (list, tuple)) else [st.mesa_jug, None, None]
+    mesa_cpu = (mesa_cpu + [None, None, None])[:3]
+    mesa_jug = (mesa_jug + [None, None, None])[:3]
+
+    # Fila superior: CPU
+    f_cpu = len(filas)
+    cajas_cpu = []
+    for i in range(3):
+        carta = mesa_cpu[i]
+        if carta is not None:
+            cajas_cpu.append((cols_x[i], carta_en(f_cpu, cols_x[i], carta, W, R)))
         else:
-            etiquetas.append((pos[quien], FG_GRAY + nombre.center(W) + RESET))
-    filas.append(_componer(ancho, etiquetas))
-    filas.append(_fila("", BG_FELT, ancho))
+            etq = f"CPU {i + 1}ª" if W - 2 >= 6 else f"{i + 1}ª"
+            cajas_cpu.append((cols_x[i], _ranura(W, R, etq)))
+    for fila_rel in range(R):
+        piezas = [(c, l[fila_rel]) for c, l in cajas_cpu]
+        if fila_rel == R // 2:
+            piezas.append((x_mesa, FG_CYAN + BOLD + "CPU".center(LABEL_MESA - 1) + " " + RESET))
+        filas.append(_componer(ancho_juego, piezas))
 
-    # Tu mano
-    filas.append(_fila(f"TUS CARTAS  (Envido: {st.envido_jug} pts)", BG_FELT, ancho, "centro",
+    # Franja intermedia entre CPU y VOS: ganador de cada ronda o indicador en juego
+    inter = []
+    for i in range(3):
+        if i < len(st.rondas):
+            reciente = st.ganador_ronda is not None and i == len(st.rondas) - 1
+            inter.append((cols_x[i], _etiqueta_ronda_mesa(st.rondas[i], W, reciente=reciente)))
+        elif (mesa_cpu[i] is not None) != (mesa_jug[i] is not None):
+            inter.append((cols_x[i], FG_GRAY + "vs".center(W) + RESET))
+    filas.append(_componer(ancho_juego, inter))
+
+    # Fila inferior: VOS
+    f_vos = len(filas)
+    cajas_vos = []
+    for i in range(3):
+        carta = mesa_jug[i]
+        if carta is not None:
+            cajas_vos.append((cols_x[i], carta_en(f_vos, cols_x[i], carta, W, R)))
+        else:
+            etq = f"VOS {i + 1}ª" if W - 2 >= 6 else f"{i + 1}ª"
+            cajas_vos.append((cols_x[i], _ranura(W, R, etq)))
+    for fila_rel in range(R):
+        piezas = [(c, l[fila_rel]) for c, l in cajas_vos]
+        if fila_rel == R // 2:
+            piezas.append((x_mesa, FG_GREEN + BOLD + "VOS".center(LABEL_MESA - 1) + " " + RESET))
+        filas.append(_componer(ancho_juego, piezas))
+
+    if hueco_mano:
+        filas.append(_fila("", BG_FELT, ancho_juego))
+
+    # --- Tu mano ---
+    filas.append(_fila(f"TUS CARTAS  (Envido: {st.envido_jug} pts)", BG_FELT, ancho_juego, "centro",
                        FG_WHITE + BOLD))
     n = len(st.mano_jug)
-    x0 = (ancho - (n * W + max(0, n - 1) * SEP_MANO)) // 2
-    f0 = len(filas)
-    cajas = [(x0 + i * (W + SEP_MANO), carta_en(f0, x0 + i * (W + SEP_MANO), c, W, R))
-             for i, c in enumerate(st.mano_jug)]
-    filas += banda(f0, cajas, R)
+    sep_mano = min(10, max(2, (ancho_juego - n * W) // (n + 1))) if n > 0 else 4
+    ancho_mano = n * W + max(0, n - 1) * sep_mano
+    x0 = (ancho_juego - ancho_mano) // 2
+    f_mano = len(filas)
+    cajas_mano = [(x0 + i * (W + sep_mano), carta_en(f_mano, x0 + i * (W + sep_mano), c, W, R))
+                  for i, c in enumerate(st.mano_jug)]
+    filas += [_componer(ancho_juego, [(c, l[i]) for c, l in cajas_mano]) for i in range(R)]
     if not st.mano_jug and st.cartel:
         texto = f"  {st.cartel}  "
-        filas[f0 + R // 2] = _componer(ancho, [((ancho - len(texto)) // 2,
-                                                BG_ORO_BARRA + FG_TINTA + BOLD + texto + RESET)])
-    filas.append(_componer(ancho, [
-        (x0 + i * (W + SEP_MANO) - SEP_MANO // 2,
-         FG_GOLD + BOLD + recortar(f"[{i + 1}] {c.nombre_corto()}", W + SEP_MANO).center(W + SEP_MANO) + RESET)
-        for i, c in enumerate(st.mano_jug)]))
+        if ancho_visible(texto) > ancho_juego:
+            texto = recortar(texto, ancho_juego)
+        filas[f_mano + R // 2] = _componer(ancho_juego, [
+            ((ancho_juego - ancho_visible(texto)) // 2,
+             BG_ORO_BARRA + FG_TINTA + BOLD + texto + RESET)])
+    if n == 1:
+        etq_w = min(max(W + 10, 24), ancho_juego)
+        col_etq = max(0, min(ancho_juego - etq_w, x0 + (W - etq_w) // 2))
+        etiquetas = [(col_etq,
+                      FG_GOLD + BOLD + recortar(f"[1] {st.mano_jug[0].nombre_corto()}", etq_w).center(etq_w) + RESET)]
+    elif n > 1:
+        margen_der = ancho_juego - (x0 + ancho_mano)
+        extra_lado = max(0, min(sep_mano // 2, x0, margen_der))
+        etq_w = W + 2 * extra_lado
+        max_txt = max(1, etq_w - 1)
+        etiquetas = [
+            (x0 + i * (W + sep_mano) - extra_lado,
+             FG_GOLD + BOLD + recortar(f"[{i + 1}] {c.nombre_corto()}", max_txt).center(etq_w) + RESET)
+            for i, c in enumerate(st.mano_jug)]
+    else:
+        etiquetas = []
+    filas.append(_componer(ancho_juego, etiquetas))
 
+    # --- Anotador lateral (panel) ---
     if lugar == "panel":
         pts, previos = _anotado(st)
-        con_imagen = motor.modo in ("kitty", "sixel")
+        faltan = anotador.alto_minimo(st.meta) - (len(filas) - 1)
+        if faltan > 0:
+            filas += [_fila("", BG_FELT, ancho_juego)] * faltan
         panel, palitos = anotador.panel(
-            pts, previos, st.meta, _alto_panel(ancho, W, R, Rc),
-            (lambda e: motor.palitos(e, anotador.SLOT, anotador.ALTO_CUADRADO)) if con_imagen else None)
-        col = _col_panel(ancho)
-        # las filas de la derecha del paño están libres: se reemplazan sus últimas columnas
-        for i, linea in enumerate(panel, 1):
-            filas[i] = _recortar_ansi(filas[i], col) + RESET + linea + BG_FELT + " " + RESET
-        imagenes += [(f + 1, c + col, seq) for f, c, seq in palitos]
+            pts, previos, st.meta, len(filas) - 1,
+            (lambda e: motor.palitos(e, anotador.SLOT, anotador.ALTO_CUADRADO)) if motor is not None else None)
+        for i in range(1, len(filas)):
+            if i - 1 < len(panel):
+                filas[i] = filas[i] + BG_FELT + " " + RESET + panel[i - 1] + BG_FELT + " " + RESET
+            else:
+                filas[i] = filas[i] + BG_FELT + " " * (ancho - ancho_juego) + RESET
+        imagenes += [(f + 1, c + col_panel, seq) for f, c, seq in palitos]
 
     filas += _filas_pie(st, pie, ancho)
     if lugar == "tira":
@@ -796,23 +530,23 @@ def armar_tablero_img(st, pie, ancho, alto, motor):
     return filas, imagenes, medidas
 
 
-def pantalla_chica(cols, filas):
-    _, alto_min = ALTO_MINIMO
+def pantalla_chica(cols, filas, motor=None):
+    alto_min = _alto_minimo(motor)[1]
     texto = [
         "La terminal es demasiado chica para el tablero.",
-        f"Actual: {cols}x{filas}.  Mínimo: {ANCHO_MIN}x{alto_min}  (ideal {ANCHO_MAX}x45).",
+        f"Actual: {cols}x{filas}.  Mínimo: {ANCHO_MIN}x{alto_min}  (ideal {ANCHO_MAX}x38).",
         "Agrandá la ventana y tocá una tecla.",
     ]
-    ancho = max(10, min(cols, 60))
+    ancho = max(10, min(cols, 64))
     return [recortar(t, ancho) for t in texto]
 
 
-def _alto_minimo():
+def _alto_minimo(motor=None):
     st = Estado()
     st.mano_cpu = [None] * 3
     st.mano_jug = [Carta(1, "Espadas")] * 3
     for alto in range(10, 80):
-        if armar_tablero(st, "", ANCHO_MAX, alto):
+        if armar_tablero(st, "", ANCHO_MAX, alto, motor):
             return ANCHO_MIN, alto
     return ANCHO_MIN, 80
 
@@ -1752,20 +1486,17 @@ class Interfaz:
         if self.vistos is None:
             self.vistos = (self.st.pts_jug, self.st.pts_cpu)
         self.st.prev_jug, self.st.prev_cpu = self.vistos
+        extra = ""
         if self.voces is not None:
             estado = nombre_sonido(self.voces, self.efectos)
             if not self.voces.disponible:
                 estado = "sin reproductor"
             extra = f"  [V] sonido {estado}"
-        modo = self.motor.modo if self.motor else "ascii"
+        modo = self.motor.modo if self.motor else "headless"
         cols, filas = self.t.tamano()
-        if self.voces is None:
-            extra = ""
-        if self.motor:
-            extra += f"  [C] cartas {modo}"
         if len(pie) + len(extra) > min(cols, ANCHO_MAX) - 2:
-            # con muchos cantos disponibles no entra todo: las teclas de siempre, cortas
-            extra = ("  [V]" if self.voces is not None else "") + ("  [C]" if self.motor else "")
+            # con muchos cantos disponibles no entra todo: la tecla de sonido corta
+            extra = "  [V]" if self.voces is not None else ""
             if len(pie) + len(extra) > min(cols, ANCHO_MAX) - 2:
                 extra = ""
         pie += extra
@@ -1773,29 +1504,35 @@ class Interfaz:
             # tras limpiar la pantalla algunas terminales (ghostty) descartan los datos de
             # las imágenes kitty: se vuelven a transmitir
             self.motor.kitty_olvidar()
-        lineas, imagenes, medidas = None, [], None
-        if self.motor and modo != "ascii":
-            r = armar_tablero_img(self.st, pie, cols, filas, self.motor)
-            if r:
-                lineas, imagenes, medidas = r
-        if lineas is None:
-            lineas = armar_tablero(self.st, pie, cols, filas)
+        r = armar_tablero(self.st, pie, cols, filas, self.motor)
+        if r:
+            lineas, imagenes, medidas = r
+        else:
+            lineas, imagenes, medidas = None, [], None
         actual = (cols, filas, modo, medidas)
         if self.motor and self._previo and self._previo[:2] != (cols, filas):
-            celda = self.t.celda()          # el tamaño de letra pudo cambiar (zoom)
+            celda = None
+            if getattr(self.motor, "_celda_por_vt", False):
+                try:
+                    celda = cartas_imagen.consultar_tamano_celda(
+                        self.t.entrada.fileno(), self.t.salida, espera=0.1)
+                except (AttributeError, OSError, ValueError):
+                    celda = None
+            else:
+                celda = self.t.celda()          # el tamaño de letra pudo cambiar (zoom)
             if celda and celda != self.motor.celda:
                 self.motor.celda = celda
                 return self.dibujar(pie_original)
-        # cambió el tamaño, el modo o las medidas: limpiar todo (sin restos de imágenes)
+        # cambió el tamaño o las medidas: limpiar todo (sin restos de imágenes)
         antes = "\033[2J" if self._previo is not None and actual != self._previo else ""
         if self.motor:
             antes += self.motor.antes_de_dibujar()
             if medidas and (self._previo is None or self._previo[3] != medidas):
-                W, R, Wc, Rc = medidas
-                self.motor.precalentar(W, R, Wc, Rc, primero=self.st.mano_jug)
+                W, R = medidas
+                self.motor.precalentar(W, R, primero=self.st.mano_jug)
         self._previo = actual
         if lineas is None:
-            self.t.mostrar(pantalla_chica(cols, filas), antes)
+            self.t.mostrar(pantalla_chica(cols, filas, self.motor), antes)
             return False
         # centrar el tablero en la ventana
         ancho_t = ancho_visible(lineas[0]) if lineas else 0
@@ -1825,9 +1562,6 @@ class Interfaz:
             self._t_tecla = time.perf_counter()
             if tecla == "V" and self.voces is not None:
                 rotar_sonido(self.voces, self.efectos)
-                continue
-            if tecla == "C" and self.motor is not None:
-                self.motor.rotar()
                 continue
             if validas is None or tecla in validas:
                 # los puntos nuevos quedan resaltados hasta esta tecla
@@ -2372,13 +2106,14 @@ def _vista(st, partida, m, ultima_baza=False):
     st.envido_jug = m.envido_pts["J"]
     st.mano_jug = list(m.cartas["J"])
     st.mano_cpu = list(m.cartas["C"])
+    st.mesa_cpu = [m.bazas[i].get("C") if i < len(m.bazas) else None for i in range(3)]
+    st.mesa_jug = [m.bazas[i].get("J") if i < len(m.bazas) else None for i in range(3)]
     baza = m.bazas[-1]
     if ultima_baza and not baza and len(m.bazas) > 1:
         baza = m.bazas[-2]
-    st.mesa_jug, st.mesa_cpu = baza.get("J"), baza.get("C")
     st.ganador_ronda = None
-    if ultima_baza and st.mesa_jug and st.mesa_cpu:
-        pj, pc = st.mesa_jug.poder, st.mesa_cpu.poder
+    if ultima_baza and baza.get("J") and baza.get("C"):
+        pj, pc = baza["J"].poder, baza["C"].poder
         st.ganador_ronda = "J" if pj > pc else "C" if pc > pj else "P"
     if m.truco_pendiente:
         st.cantado = f"¿{NOMBRE_NIVEL[m.truco_pendiente[1]]}?"
@@ -2414,7 +2149,7 @@ def _unir(partes, ancho=58):
     texto = "  ".join(partes)
     if len(texto) > ancho:
         texto = " ".join(partes)
-    if len(texto) > ANCHO_MAX - 2:          # "[R] Real  [F] Falta"
+    if len(texto) > 82:          # "[R] Real  [F] Falta"
         texto = texto.replace("Real envido", "Real").replace("Falta envido", "Falta")
     return texto
 
@@ -2556,31 +2291,32 @@ def _configurar_utf8():
 
 
 def crear_motor(terminal, pedido="auto"):
-    """Motor de cartas con imagen según la terminal, o None (solo texto)."""
+    """Motor de cartas ilustradas según la terminal (kitty o sixel), o None sin TTY."""
     if cartas_imagen is None or not terminal.interactiva or not os.path.exists(cartas_imagen.DATOS):
         return None
     if pedido == "auto":
         try:
             modo, motivo = cartas_imagen.detectar(terminal.entrada.fileno(), terminal.salida)
         except (OSError, ValueError):
-            modo, motivo = "bloques", "sin respuesta de la terminal"
-        disponibles = None
+            modo, motivo = "sixel", "sin respuesta de la terminal: Sixel por defecto"
     else:
         modo, motivo = pedido, "elegido con --cartas"
-        disponibles = [pedido] + [m for m in ("bloques", "ascii") if m != pedido]
     celda = None
+    celda_por_vt = False
     if os.name == "nt" and modo == "sixel":
         try:
             celda = cartas_imagen.consultar_tamano_celda(terminal.entrada.fileno(), terminal.salida)
+            celda_por_vt = celda is not None
         except (OSError, ValueError):
             celda = None
     if celda is None:
         celda = terminal.celda()
     try:
-        motor = cartas_imagen.Motor(modo, disponibles, celda, avisar=terminal.despertar)
+        motor = cartas_imagen.Motor(modo, celda=celda, avisar=terminal.despertar)
     except (OSError, ValueError):
         return None
     motor.motivo = motivo
+    motor._celda_por_vt = celda_por_vt
     terminal.al_salir = motor.al_salir()
     return motor
 
@@ -2607,8 +2343,8 @@ def main(argv=None):
     reproductores_cli = sorted(REPRODUCTORES) + (["winsound"] if os.name == "nt" else [])
     ap.add_argument("--reproductor", choices=reproductores_cli,
                     help="forzar un reproductor de audio")
-    ap.add_argument("--cartas", choices=["auto", "kitty", "sixel", "bloques", "ascii"], default="auto",
-                    help="cómo dibujar las cartas (auto: kitty > sixel > bloques; [C] rota en partida)")
+    ap.add_argument("--cartas", choices=["auto", "kitty", "sixel"], default="auto",
+                    help="protocolo gráfico del mazo ilustrado (auto: detecta kitty o sixel)")
     ap.add_argument("--salida-tty", action="store_true",
                     help="dibujar el juego en /dev/tty aunque stdout parezca una terminal")
     ap.add_argument("--semilla", type=int, help="semilla del mazo (partidas reproducibles)")

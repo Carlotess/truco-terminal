@@ -1,10 +1,8 @@
-"""Cartas con imágenes para truco.py (solo Python estándar).
+"""Cartas con imágenes del mazo español ilustrado para truco.py (solo Python estándar).
 
-Modos, del mejor al más simple:
+Protocolos gráficos soportados para el skin ilustrado único:
   kitty    protocolo gráfico de kitty (ghostty, kitty, wezterm)
-  sixel    Sixel (foot, mlterm, xterm -ti vt340), codificado en Python puro
-  bloques  cuartos de bloque (▘▝▀▖▌▞▛█) en truecolor: cualquier terminal moderna
-  ascii    las cartas dibujadas con caracteres (lo arma truco.py)
+  sixel    Sixel (Windows Terminal, foot, mlterm, xterm -ti vt340), en Python puro
 
 Lee assets/cartas/fournier.dat (baraja Heraclio Fournier 1878, dominio público),
 generado por tools/preparar_cartas.py.
@@ -22,7 +20,7 @@ import zlib
 
 RAIZ = os.path.dirname(os.path.abspath(__file__))
 DATOS = os.path.join(RAIZ, "assets", "cartas", "fournier.dat")
-MODOS = ["kitty", "sixel", "bloques", "ascii"]
+MODOS = ["kitty", "sixel"]
 ASPECTO_CARTA = 1.58            # alto / ancho de los naipes escaneados
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "truco")
 RESET = "\033[0m"
@@ -68,89 +66,12 @@ class Baraja:
         im = self.info["imagen"]
         return self._memo(("i", clave), lambda: (im["ancho"], im["alto"], self._blob(clave, "imagen")))
 
-    def base(self, clave):
-        """(ancho, alto, RGB) reducido con Lanczos a 72x114, para el modo bloques."""
-        b = self.info["base"]
-        return self._memo(("b", clave), lambda: (b["ancho"], b["alto"], self._blob(clave, "base")))
-
     def rgb(self, clave):
         def calcular():
             w, h, idx = self.indices(clave)
             pal = self._paleta_rgb
             return w, h, b"".join([pal[i] for i in idx])
         return self._memo(("rgb", clave), calcular)
-
-
-# ==========================================================
-# Modo bloques: reducción por promedio de área + cuartos de bloque
-# ==========================================================
-def reducir(w, h, rgb, tw, th):
-    """Promedio por área (caja) de una imagen RGB a tw x th. Las sumas se hacen con
-    sum() sobre tiras de bytes de cada canal (en C), no píxel por píxel."""
-    canales = [rgb[k::3] for k in range(3)]
-    xs = [(x * w // tw, max(x * w // tw + 1, (x + 1) * w // tw)) for x in range(tw)]
-    salida = []
-    for y in range(th):
-        y0, y1 = y * h // th, max(y * h // th + 1, (y + 1) * h // th)
-        filas = range(y0 * w, y1 * w, w)
-        alto = y1 - y0
-        for x0, x1 in xs:
-            n = alto * (x1 - x0)
-            salida.append(tuple(sum(sum(c[f + x0:f + x1]) for f in filas) // n for c in canales))
-    return salida
-
-
-# máscara de píxeles en primer plano (TL=1, TR=2, BL=4, BR=8) -> carácter
-_CUARTOS = {1: "▘", 2: "▝", 3: "▀", 4: "▖", 5: "▌", 6: "▞", 7: "▛", 8: "▗", 9: "▚",
-            10: "▐", 11: "▜", 12: "▄", 13: "▙", 14: "▟"}
-
-
-def _celda(p):
-    """Dos colores para 4 píxeles (TL, TR, BL, BR): se ordenan por luminancia y se
-    separan en el salto más grande. Devuelve (carácter, color frente, color fondo)."""
-    lum = [x[0] * 3 + x[1] * 6 + x[2] for x in p]
-    orden = sorted(range(4), key=lum.__getitem__)
-    saltos = [lum[orden[i + 1]] - lum[orden[i]] for i in range(3)]
-    corte = saltos.index(max(saltos)) + 1
-    if saltos[corte - 1] < 60:                       # celda casi plana
-        a, b, c, d = p
-        return "▀", tuple((a[k] + b[k]) >> 1 for k in range(3)), tuple((c[k] + d[k]) >> 1 for k in range(3))
-    claros = orden[corte:]
-    mascara = 0
-    for i in claros:
-        mascara |= 1 << i
-    oscuros = orden[:corte]
-    cf = tuple(sum(p[i][k] for i in claros) // len(claros) for k in range(3))
-    cb = tuple(sum(p[i][k] for i in oscuros) // len(oscuros) for k in range(3))
-    return _CUARTOS[mascara], cf, cb
-
-
-def bloques(baraja, clave, cols, filas, esquina=None):
-    """Líneas de `cols` celdas para una carta de cols x filas, con cuartos de bloque.
-
-    esquina: (texto_numero, color_palo_ansi, letra_palo) para el índice legible."""
-    w, h, rgb = baraja.base(clave)
-    px = reducir(w, h, rgb, cols * 2, filas * 2)
-    ancho = cols * 2
-    lineas = []
-    for f in range(filas):
-        partes = []
-        for c in range(cols):
-            i = (2 * f) * ancho + 2 * c
-            ch, cf, cb = _celda((px[i], px[i + 1], px[i + ancho], px[i + ancho + 1]))
-            partes.append("\033[38;2;%d;%d;%dm\033[48;2;%d;%d;%dm" % (cf + cb) + ch)
-        lineas.append(partes)
-    if esquina and cols >= 6:
-        num, color, letra = esquina
-        papel = "\033[48;2;246;240;222m"
-        tinta = "\033[22m\033[1m\033[38;2;25;25;25m" + papel
-        palo = "\033[1m" + color + papel
-        sup = [tinta + d for d in num] + [palo + letra]
-        inf = [palo + letra] + [tinta + d for d in num]
-        lineas[0][:len(sup)] = sup
-        lineas[0][len(sup)] = "\033[22m" + lineas[0][len(sup)]
-        lineas[-1][cols - len(inf):] = inf
-    return ["".join(p) + RESET for p in lineas]
 
 
 # ==========================================================
@@ -255,7 +176,7 @@ def palitos(estados, w, h):
 
 
 class Trabajador:
-    """Hilo que calcula cosas caras (sixel, payloads kitty, bloques) por orden de
+    """Hilo que calcula cosas caras (sixel, payloads kitty) por orden de
     prioridad y avisa cuando termina algo que un frame estaba esperando."""
 
     def __init__(self, avisar=None, sincronico=False):
@@ -572,7 +493,7 @@ def _leer_respuesta(fd, espera=0.35, patron=rb"\033\[\?[\d;]*c"):
 
 
 def en_multiplexor_o_remoto(env=os.environ):
-    """tmux, screen o SSH: no se intenta usar imágenes."""
+    """Detecta tmux, screen o SSH (donde no conviene enviar sondas VT crudas)."""
     if env.get("TMUX") or env.get("STY") or env.get("TERM", "").startswith(("screen", "tmux")):
         return "tmux/screen"
     if env.get("SSH_CONNECTION") or env.get("SSH_TTY") or env.get("SSH_CLIENT"):
@@ -581,18 +502,15 @@ def en_multiplexor_o_remoto(env=os.environ):
 
 
 def elegir_modo(kitty, sixel, env=os.environ):
-    """Decide el modo con lo que respondió la terminal (pura, para tests)."""
+    """Decide el protocolo gráfico del skin ilustrado (pura, para tests)."""
     motivo = en_multiplexor_o_remoto(env)
     if motivo:
-        return "bloques", f"dentro de {motivo}: sin imágenes"
+        return "sixel", f"dentro de {motivo}: se usa Sixel por defecto"
     if kitty:
         return "kitty", "la terminal respondió al protocolo gráfico de kitty"
     if sixel:
         return "sixel", "la terminal anuncia Sixel (DA1 con 4)"
-    term = env.get("TERM", "")
-    if term == "linux" or term == "dumb":
-        return "ascii", f"TERM={term}"
-    return "bloques", "sin protocolo de imágenes"
+    return "sixel", "protocolo de imagen por defecto (Sixel)"
 
 
 def detectar(fd_in, salida, env=os.environ):
@@ -600,7 +518,7 @@ def detectar(fd_in, salida, env=os.environ):
     if en_multiplexor_o_remoto(env):
         return elegir_modo(False, False, env)
     if os.name == "nt" and not _soporta_vt_windows(fd_in, salida):
-        return elegir_modo(False, False, env)
+        return "sixel", "sin sonda VT: se usa Sixel por defecto"
     salida.write("\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\033\\\033[c")
     salida.flush()
     resp = _leer_respuesta(fd_in)
@@ -684,20 +602,21 @@ def _transmitir_kitty(datos, formato, w, h, img_id):
 # Motor: lo que usa truco.py
 # ==========================================================
 class Motor:
-    """Dibuja cartas en el modo elegido. Las cajas se piden en celdas (cols x filas)."""
+    """Dibuja las cartas ilustradas en el protocolo elegido (kitty o sixel).
+    Las cajas se piden en celdas (cols x filas)."""
 
-    def __init__(self, modo="bloques", disponibles=None, celda=None, avisar=None,
+    def __init__(self, modo="sixel", celda=None, avisar=None,
                  baraja=None, cache_disco=True, sincronico=False):
+        if modo not in MODOS:
+            raise ValueError(f"protocolo gráfico inválido: {modo!r} (esperado: {MODOS})")
         self.baraja = baraja or Baraja()
         self.modo = modo
-        self.disponibles = disponibles or _disponibles(modo)
         self.celda = celda or (8, 17)
         self.motivo = ""
         self.trabajo = Trabajador(avisar, sincronico)
         self.disco = os.path.join(CACHE, "sixel") if cache_disco else None
         self._kitty_ids = {}
         self._kitty_enviadas = set()
-        self._bloques = {}
         self._palitos = {}               # sixel: secuencia; kitty: transmisión de datos
 
     # --- medidas ---
@@ -710,37 +629,18 @@ class Motor:
     def filas_para(self, cols):
         return max(3, round(cols * ASPECTO_CARTA / self.aspecto))
 
-    def rotar(self):
-        i = self.disponibles.index(self.modo) if self.modo in self.disponibles else -1
-        self.modo = self.disponibles[(i + 1) % len(self.disponibles)]
-        return self.modo
-
-    # --- modo bloques (también reemplazo mientras el sixel no está listo) ---
-    def lineas_bloques(self, carta, cols, filas, color_palo=""):
-        clave = clave_de(carta)
-        k = (clave, cols, filas)
-        v = self._bloques.get(k)
-        if v is None:
-            esquina = None
-            if carta is not None:
-                esquina = (str(carta.numero), color_palo, carta.palo[0])
-            v = self._bloques[k] = bloques(self.baraja, clave, cols, filas, esquina)
-        return v
-
     # --- imágenes ---
     def imagen(self, carta, cols, filas, urgente=True):
         """Secuencia para dibujar la carta en el cursor actual, o None si todavía no está."""
         clave = clave_de(carta)
         if self.modo == "kitty":
             return self._kitty(clave, cols, filas)
-        if self.modo == "sixel":
-            pw, ph = self._px(cols, filas)
-            return self.trabajo.pedir(("sixel", clave, pw, ph),
-                                      lambda: self._sixel(clave, pw, ph), urgente=urgente)
-        return None
+        pw, ph = self._px(cols, filas)
+        return self.trabajo.pedir(("sixel", clave, pw, ph),
+                                  lambda: self._sixel(clave, pw, ph), urgente=urgente)
 
     def palitos(self, estados, cols, filas):
-        """Secuencia de un cuadrado del anotador, o None si el modo no usa imágenes.
+        """Secuencia de un cuadrado del anotador en el protocolo activo (sixel o kitty).
 
         Son chicos (se generan en el momento, una vez por combinación)."""
         if self.modo == "sixel":
@@ -751,8 +651,6 @@ class Motor:
                 seq = self._palitos[k] = a_sixel(pw, ph, palitos(estados, pw, ph),
                                                  PALETA_PALITOS, transparente=0)
             return seq
-        if self.modo != "kitty":
-            return None
         pw, ph = self._px(cols, filas)
         clave = "palitos-%s-%dx%d" % ("".join(map(str, estados)), pw, ph)
         if clave not in self._kitty_ids:
@@ -810,14 +708,11 @@ class Motor:
         self._kitty_enviadas.clear()
 
     # --- precálculo en segundo plano ---
-    def precalentar(self, cols, filas, cols_dorso=None, filas_dorso=None, primero=()):
+    def precalentar(self, cols, filas, primero=()):
         """Encola el trabajo caro: primero las cartas de `primero`, después la baraja."""
         claves = [clave_de(c) for c in primero]
-        claves += [k for k in sorted(self.baraja.info["cartas"]) if k not in claves]
+        claves += [k for k in sorted(self.baraja.info["cartas"]) if k not in claves and k != "dorso"]
         if self.modo == "sixel":
-            if cols_dorso:
-                pw, ph = self._px(cols_dorso, filas_dorso)
-                self.trabajo.pedir(("sixel", "dorso", pw, ph), lambda: self._sixel("dorso", pw, ph))
             pw, ph = self._px(cols, filas)
             for k in claves:
                 self.trabajo.pedir(("sixel", k, pw, ph), lambda k=k: self._sixel(k, pw, ph))
@@ -830,12 +725,7 @@ class Motor:
     # --- limpieza ---
     def antes_de_dibujar(self):
         """Va al principio de cada frame: en kitty borra las colocaciones anteriores."""
-        return KITTY_BORRAR_COLOCACIONES if "kitty" in self.disponibles else ""
+        return KITTY_BORRAR_COLOCACIONES if self.modo == "kitty" else ""
 
     def al_salir(self):
-        return KITTY_BORRAR_TODO if "kitty" in self.disponibles else ""
-
-
-def _disponibles(modo):
-    lista = [modo] if modo in ("kitty", "sixel") else []
-    return lista + ["bloques", "ascii"]
+        return KITTY_BORRAR_TODO if self.modo == "kitty" else ""

@@ -2,7 +2,7 @@
 
 **In English:** *Truco argentino* (the classic Argentine trick-taking card game), 1 player vs
 CPU, in your terminal. Plain Python 3.8+ with no dependencies, real 1878 Spanish deck
-images (kitty graphics protocol or Sixel, with a block/ASCII fallback) spoken calls
+images (kitty graphics protocol or Sixel), 2×3 trick table, spoken calls
 and recorded (CC0) card sounds.
 Game UI and docs are in Spanish. Run it with `python3 truco.py`. MIT licensed.
 
@@ -51,14 +51,13 @@ envido, falta envido, truco, quiero retruco y quiero vale cuatro
 (`python3 truco.py --semilla 266 --puntos 12,16`, teclas `2` `F` `T` `N`).
 | `M` | Irse al mazo |
 | `V` | Sonido: todo → solo efectos → nada |
-| `C` | Cambiar el modo de las cartas |
 | `Ctrl+C` | Salir |
 
 ### Opciones
 
 | Opción | Efecto |
 |---|---|
-| `--cartas auto\|kitty\|sixel\|bloques\|ascii` | Cómo dibujar las cartas (por defecto `auto`) |
+| `--cartas auto\|kitty\|sixel` | Protocolo gráfico para el mazo ilustrado (por defecto `auto`) |
 | `--a 30\|15` | A cuántos puntos es la partida (por defecto 30) |
 | `--sin-voz` | Sin cantos hablados (las cartas siguen sonando) |
 | `--sin-efectos` | Sin sonido de cartas |
@@ -106,27 +105,23 @@ sumados quedan en celeste hasta la próxima tecla, y el número sigue al lado de
 
 Según el tamaño de la ventana va:
 
-- al costado del paño, con las cartas en imagen (desde 84 columnas ya entra); en los modos
-  kitty y Sixel los fósforos son imágenes y en bloques, líneas Unicode;
-- a la derecha del tablero de texto, si la terminal tiene 103 columnas o más;
-- en una versión compacta bajo la barra de título, si no hay lugar al costado;
+- al costado del paño, con fósforos en imagen (kitty o Sixel);
+- en una versión compacta bajo la barra de título, si la ventana es angosta;
 - en una ventana muy baja, solo los números de la barra de título.
 
 ## Terminales
 
-Con `--cartas auto` el juego le pregunta a la terminal qué soporta y usa el primero que
-tenga: kitty > Sixel > bloques.
+Con `--cartas auto` el juego le pregunta a la terminal qué protocolo gráfico soporta y usa
+el mazo ilustrado de 1878 mediante `kitty` o `sixel` (Sixel por defecto).
 
-| Modo | Terminales | Cómo se ve |
+| Protocolo | Terminales | Cómo se ve |
 |---|---|---|
-| `kitty` | kitty, ghostty (probado), WezTerm y otras con el protocolo gráfico de kitty | Imagen real |
-| `sixel` | foot (probado), mlterm y otras que anuncien Sixel | Imagen, 64 colores |
-| `bloques` | Cualquiera con color verdadero | La imagen aproximada con cuartos de bloque |
-| `ascii` | Cualquiera | Cartas dibujadas con texto |
+| `kitty` | kitty, ghostty, WezTerm y otras con el protocolo gráfico de kitty | Imagen real |
+| `sixel` | Windows Terminal, foot, mlterm y otras con soporte Sixel | Imagen, 64 colores |
 
-Dentro de tmux, screen o por SSH no se intentan imágenes: se usan bloques. Las cartas se
-achican según el tamaño de la ventana y, si no entran, se usa un tablero de texto compacto.
-La carta que ganó la ronda lleva marco dorado y la etiqueta "▲ GANA".
+La mesa muestra las 6 cartas de cada mano en una grilla de 2 filas × 3 columnas (CPU arriba,
+VOS abajo; una columna por ronda). Las cartas se escalan automáticamente al tamaño de la
+ventana.
 
 | foot (Sixel) | Texto |
 |---|---|
@@ -194,7 +189,7 @@ mira el marcador (la canta si ganarla le da el partido o si el rival está por g
 |---|---|
 | `truco.py` | Juego: reglas (`ManoTruco`), CPU, tablero, teclado, voces y efectos |
 | `anotador.py` | Anotador de fósforos: panel lateral y versión compacta |
-| `cartas_imagen.py` | Cartas y fósforos como imagen: kitty, Sixel y bloques |
+| `cartas_imagen.py` | Cartas y fósforos como imagen: kitty y Sixel |
 | `tests/` | Tests con `unittest` |
 | `tools/` | Generación de cartas, voces y efectos, y robot de capturas |
 
