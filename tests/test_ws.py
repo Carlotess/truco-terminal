@@ -154,6 +154,48 @@ class TestHandshakeWS(unittest.TestCase):
         with self.assertRaises(asyncio.TimeoutError):
             leer_handshake(b"GET / HTTP/1.1\r\nHost: x\r\n", espera=0.1, eof=False)
 
+    def test_rechaza_origin_con_403_y_cliente_no_envia_origin(self):
+        for hdr in (
+            "Origin: https://evil.example",
+            "origin: https://evil.example",
+            "ORIGIN: null",
+            "Origin: ",
+        ):
+            with self.subTest(hdr=hdr), self.assertRaises(ws.ErrorHandshake) as e:
+                leer_handshake(peticion_ws(extras=[hdr]))
+            self.assertEqual(e.exception.status, 403)
+            resp = ws.respuesta_error_http(e.exception)
+            self.assertTrue(resp.startswith(b"HTTP/1.1 403 Forbidden\r\n"))
+            self.assertIn(b"Content-Length: 0\r\n", resp)
+            self.assertNotIn(b"evil.example", resp)
+
+        # confirmar que handshake_cliente nunca envía cabecera Origin
+        cli_s, srv_s = socket.socketpair()
+        capturada = {}
+
+        def responder():
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                d = srv_s.recv(4096)
+                if not d:
+                    break
+                buf += d
+            capturada["req"] = buf
+            crudo = buf.split(b"\r\n\r\n", 1)[0]
+            resp_101, _, _ = ws.validar_peticion_handshake(crudo)
+            srv_s.sendall(resp_101)
+
+        hilo = threading.Thread(target=responder, daemon=True)
+        hilo.start()
+        try:
+            ws.handshake_cliente(cli_s, "ejemplo.test", 80, "/")
+            hilo.join(2.0)
+        finally:
+            cli_s.close()
+            srv_s.close()
+        self.assertIn("req", capturada)
+        self.assertNotIn(b"\r\norigin:", capturada["req"].lower())
+
 
 class TestFramingRFC6455(unittest.TestCase):
     def test_mascara_cliente_y_sin_mascara_servidor(self):
@@ -547,6 +589,14 @@ class TestServidorCloudflare(unittest.TestCase):
         self.assertEqual(struct.unpack("!H", cierre[2:4])[0], 1002)
         self.assertTrue(self.cerrada(x))
 
+    def test_cf_rechaza_origin_con_403_y_cierra(self):
+        x, cabeza, _ = self.abrir_ws(
+            cf_ip="203.0.113.21", extras=["Origin: https://evil.example"]
+        )
+        self.assertTrue(cabeza.startswith(b"HTTP/1.1 403 Forbidden"))
+        self.assertNotIn(b"evil.example", cabeza)
+        self.assertTrue(self.cerrada(x))
+
 
 class TestClienteYServidorWS(unittest.TestCase):
     def setUp(self):
@@ -632,6 +682,79 @@ class TestClienteYServidorWS(unittest.TestCase):
         esperada = f"ws://127.0.0.1:{self.s.puerto}"
         self.assertEqual(cfg["ultimo_servidor"], esperada)
         self.assertEqual(truco.leer_config()["ultimo_servidor"], esperada)
+
+    def _abrir_crudo_ws(self, extras=()):
+        x = socket.create_connection(("127.0.0.1", self.s.puerto), timeout=3.0)
+        self.addCleanup(x.close)
+        x.settimeout(3.0)
+        x.sendall(peticion_ws(extras=extras))
+        resp = b""
+        while b"\r\n\r\n" not in resp:
+            d = x.recv(4096)
+            if not d:
+                break
+            resp += d
+        cabeza, _, resto = resp.partition(b"\r\n\r\n")
+        return x, cabeza, resto
+
+    def _cerrada(self, x, espera=2.0):
+        x.settimeout(espera)
+        try:
+            while True:
+                d = x.recv(4096)
+                if not d:
+                    return True
+        except ConnectionResetError:
+            return True
+        except socket.timeout:
+            return False
+
+    def test_handshake_con_origin_devuelve_403_y_cierra(self):
+        x, cabeza, _ = self._abrir_crudo_ws(extras=["Origin: https://evil.example"])
+        self.assertTrue(cabeza.startswith(b"HTTP/1.1 403 Forbidden"))
+        self.assertNotIn(b"evil.example", cabeza)
+        self.assertTrue(self._cerrada(x))
+
+    def test_rafaga_control_ping_y_pong_cierra_con_1008(self):
+        cantidad = srv.MAX_MENSAJES + 5
+        # 1) ráfaga de Ping (sin datos de aplicación): cierra con 1008 y sin Pong extra
+        x, cabeza, resto = self._abrir_crudo_ws()
+        self.assertIn(b"101 Switching Protocols", cabeza)
+        pongs = []
+        lector = ws.LectorWSSync(x, inicial=resto, on_pong=pongs.append)
+        with self.assertLogs("truco.servidor", level="WARNING") as logs:
+            x.sendall(b"".join(ws.frame_ping(b"p", enmascarar=True) for _ in range(cantidad)))
+            with self.assertRaises(ws.CierreWS) as e:
+                lector.linea(2.0)
+        self.assertEqual(e.exception.codigo, 1008)
+        self.assertLessEqual(len(pongs), srv.MAX_MENSAJES)
+        self.assertTrue(any("control WebSocket" in m for m in logs.output))
+        self.assertTrue(self._cerrada(x))
+
+        # 2) ráfaga de Pong (sin datos de aplicación): también cierra con 1008
+        x2, cabeza2, resto2 = self._abrir_crudo_ws()
+        self.assertIn(b"101 Switching Protocols", cabeza2)
+        lector2 = ws.LectorWSSync(x2, inicial=resto2)
+        x2.sendall(b"".join(ws.frame_pong(b"q", enmascarar=True) for _ in range(cantidad)))
+        with self.assertRaises(ws.CierreWS) as e2:
+            lector2.linea(2.0)
+        self.assertEqual(e2.exception.codigo, 1008)
+        self.assertTrue(self._cerrada(x2))
+
+        # 3) ráfaga de Ping intercalados dentro de un mensaje fragmentado sin terminar
+        x3, cabeza3, resto3 = self._abrir_crudo_ws()
+        self.assertIn(b"101 Switching Protocols", cabeza3)
+        pongs3 = []
+        lector3 = ws.LectorWSSync(x3, inicial=resto3, on_pong=pongs3.append)
+        trama = ws.codificar_frame(ws.OP_TEXTO, b'{"t":', fin=False, enmascarar=True) + b"".join(
+            ws.frame_ping(b"i", enmascarar=True) for _ in range(cantidad)
+        )
+        x3.sendall(trama)
+        with self.assertRaises(ws.CierreWS) as e3:
+            lector3.linea(2.0)
+        self.assertEqual(e3.exception.codigo, 1008)
+        self.assertLessEqual(len(pongs3), srv.MAX_MENSAJES)
+        self.assertTrue(self._cerrada(x3))
 
 
 class TestOpcionesYErroresTLS(unittest.TestCase):

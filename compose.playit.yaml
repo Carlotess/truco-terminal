@@ -1,5 +1,5 @@
 # Servidor del truco publicado en internet por un túnel de playit.gg.
-# Se levanta a mano en /opt/services/truco (no desde Coolify): ver deploy/PLAYIT.md.
+# Se levanta a mano con docker compose en /opt/services/truco (stack aislado): ver deploy/PLAYIT.md.
 #
 #   docker compose -f compose.playit.yaml up -d
 #   docker compose -f compose.playit.yaml logs -f playit

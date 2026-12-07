@@ -2,8 +2,8 @@
 
 Pasos para levantar el servidor dedicado en internet gratis ($0, sin dominio propio ni abrir
 puertos en el router) con **Cloudflare Quick Tunnel** y WebSockets cifrados (`wss://`).
-No usa Coolify, ni su red, ni su Traefik: corre con `docker compose` a mano en
-`/opt/services/truco`.
+No usa ningún panel de despliegue, ni redes de otros stacks, ni un reverse proxy existente: corre
+con `docker compose` a mano en `/opt/services/truco`.
 
 Cómo queda:
 
@@ -104,8 +104,9 @@ genérico (`! -i <iface>` o `-A DOCKER-USER -j RETURN`), y debajo de `ESTABLISHE
 ### Reglas UFW `INPUT` (para bloquear el propio equipo)
 
 `DOCKER-USER` filtra lo que pasa *a través* del equipo (LAN y otros contenedores). Para cerrar
-el acceso al equipo mismo (SSH, Cockpit, Coolify) desde ambas subredes del truco, insertá las
-dos reglas al principio de `INPUT` (antes de cualquier `allow 22` o `allow 9090`):
+el acceso al equipo mismo (SSH, panel de administración del servidor u otros servicios locales)
+desde ambas subredes del truco, insertá las dos reglas al principio de `INPUT` (antes de cualquier
+`allow 22` o `allow 9090`):
 
 ```sh
 sudo ufw insert 1 deny in from 172.30.99.0/24
@@ -143,7 +144,7 @@ sudo docker port truco-servidor                         # vacío: no publica nad
 
 ## 4. Verificar ANTES de compartir la URL
 
-Buscá las IPs de otros contenedores que corran en el equipo (por ejemplo Nextcloud o Coolify)
+Buscá las IPs de otros contenedores del servidor (servicios que corran en otras redes de Docker)
 y corré `deploy/verificar.sh`:
 
 ```sh

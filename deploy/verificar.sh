@@ -5,8 +5,8 @@
 #
 #   sudo sh deploy/verificar.sh [--tunel truco-cloudflared|truco-playit] IP_DEL_LAB [IP_EXTRA ...]
 #
-# IP_DEL_LAB es la IP del equipo en la LAN. Agregá las IPs de otros contenedores (ej. Nextcloud,
-# Coolify) o del router que no tienen que ser alcanzables:
+# IP_DEL_LAB es la IP del equipo en la LAN. Agregá las IPs de otros contenedores del servidor
+# o del router que no tienen que ser alcanzables:
 #   docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <contenedor>
 # Solo lee: no cambia nada. Sale con 1 si algo no da lo esperado.
 set -u

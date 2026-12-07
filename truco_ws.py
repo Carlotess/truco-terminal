@@ -37,6 +37,7 @@ OP_PONG = 0xA
 _HTTP_TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 _RAZONES_HTTP = {
     400: "Bad Request",
+    403: "Forbidden",
     426: "Upgrade Required",
 }
 
@@ -158,7 +159,7 @@ def frame_close(codigo=1000, motivo="", *, enmascarar=False):
 
 
 def respuesta_error_http(err):
-    """Respuesta HTTP mínima de error (400 o 426) con Connection: close."""
+    """Respuesta HTTP mínima de error (400, 403 o 426) con Connection: close."""
     status = err.status if err.status in _RAZONES_HTTP else 400
     razon = _RAZONES_HTTP[status]
     extra = err.extra or ""
@@ -262,6 +263,8 @@ def validar_peticion_handshake(crudo, *, exigir_cf_ip=False, max_lineas=MAX_LINE
         raise ErrorHandshake(400, "ruta")
 
     cab = _parsear_cabeceras(lineas[1:])
+    if "origin" in cab:
+        raise ErrorHandshake(403, "origin_no_permitido")
     hosts = cab.get("host", [])
     if len(hosts) != 1 or not hosts[0]:
         raise ErrorHandshake(400, "host")
@@ -361,8 +364,11 @@ class LectorWSAsync:
         return parte + mas
 
     async def leer_mensaje(self, *, on_ping=None, on_pong=None, on_close=None,
-                           devolver_control=False):
+                           on_control=None, devolver_control=False):
         """Lee un mensaje de texto completo (rearmando fragmentos y atendiendo control).
+        Si `on_control` se provee, se invoca con `(opcode, payload)` para cada `Ping`/`Pong`
+        (incluso intercalados en fragmentos); si devuelve `False`, aborta al instante con
+        `ErrorWS(1008, "muy_rapido")` sin llamar a `on_ping`/`on_pong`.
         Si `devolver_control=True`, devuelve `None` cuando atiende un Ping o Pong fuera de
         fragmentos (permite reiniciar el plazo de silencio sin cancelar lecturas en curso)."""
         en_fragmento = False
@@ -421,12 +427,16 @@ class LectorWSAsync:
                 payload = _aplicar_mascara(payload, mascara)
 
             if opcode == OP_PING:
+                if on_control is not None and on_control(opcode, payload) is False:
+                    raise ErrorWS(1008, "muy_rapido")
                 if on_ping is not None:
                     on_ping(payload)
                 if devolver_control and not en_fragmento:
                     return None
                 continue
             if opcode == OP_PONG:
+                if on_control is not None and on_control(opcode, payload) is False:
+                    raise ErrorWS(1008, "muy_rapido")
                 if on_pong is not None:
                     on_pong(payload)
                 if devolver_control and not en_fragmento:

@@ -4,8 +4,9 @@
 > alternativa **gratuita y con TLS (`wss://`)**, usá **Cloudflare Tunnel** siguiendo
 > [deploy/CLOUDFLARE.md](CLOUDFLARE.md).
 
-Pasos para copiar en la terminal de Cockpit del laboratorio, de a un bloque. No usa Coolify,
-ni su red, ni su Traefik: va con `docker compose` a mano en `/opt/services/truco`.
+Pasos para ejecutar por SSH o en la terminal del servidor, de a un bloque. No usa ningún panel de
+despliegue, ni redes de otros stacks, ni un reverse proxy existente: va con `docker compose` a
+mano en `/opt/services/truco`.
 
 Cómo queda:
 
@@ -120,8 +121,8 @@ hacia `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` y `100.6
 se descarta.
 
 Eso cubre lo que pasa *a través* del equipo (otros contenedores, la LAN). Para el equipo
-mismo (SSH, Cockpit, Coolify), dos reglas de ufw. Usá `insert 1` para que queden antes de
-cualquier `allow 22` o `allow 9090`:
+mismo (SSH, panel de administración del servidor u otros servicios locales), dos reglas de ufw.
+Usá `insert 1` para que queden antes de cualquier `allow 22` o `allow 9090`:
 
 ```sh
 sudo ufw insert 1 deny in from 172.30.99.0/24
@@ -131,7 +132,7 @@ sudo ufw status numbered | head
 
 Aunque `truco-interna` (`172.30.98.0/24`) tiene `internal: true`, Docker le asigna
 `172.30.98.1` al puente del equipo y el tráfico hacia esa IP entra por `INPUT` (no pasa por
-`DOCKER-USER`). Esa regla cierra SSH, Cockpit y cualquier puerto del equipo desde
+`DOCKER-USER`). Esa regla cierra SSH, paneles de administración y cualquier puerto del equipo desde
 `truco-interna` sin afectar `playit` ↔ `truco` ni el DNS embebido `127.0.0.11`. No se agrega
 en `deploy/ufw-docker-user.rules` porque en `DOCKER-USER` con `br_netfilter` podría cortar
 el tráfico entre `playit` y `truco`.
@@ -165,14 +166,14 @@ sudo docker port truco-servidor                         # vacío: no publica nad
 ## 6. Verificar ANTES de crear el túnel
 
 ```sh
-sudo docker inspect -f '{{.Name}} {{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' $(sudo docker ps -q) | grep -i nextcloud
-sudo sh deploy/verificar.sh IP_DEL_LAB IP_DE_NEXTCLOUD
+sudo docker inspect -f '{{.Name}} {{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' $(sudo docker ps -q)
+sudo sh deploy/verificar.sh IP_DEL_LAB IP_DE_OTRO_CONTENEDOR
 ```
 
 Tiene que terminar en `TODO BIEN`:
 
 - `playit` **no** llega a `IP_DEL_LAB:22`, `:9090`, `:8000`, `:80` ni `:443`, ni a las puertas
-  de enlace `172.30.99.1` y `172.30.98.1`, ni al contenedor de Nextcloud;
+  de enlace `172.30.99.1` y `172.30.98.1`, ni a los otros contenedores del servidor;
 - **sí** llega a `truco:4747` y a internet, y `truco` no publica ningún puerto en el equipo.
 
 Esa prueba deja en el registro del truco una línea `sin encabezado PROXY válido`: es la

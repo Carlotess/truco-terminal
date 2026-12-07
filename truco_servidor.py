@@ -847,6 +847,7 @@ class Servidor:
                         con.ws.leer_mensaje(
                             on_ping=con.enviar_pong_ws,
                             on_close=con.cerrar_ws,
+                            on_control=lambda _op, _p: con.permitir(),
                             devolver_control=True,
                         ),
                         plazo,
@@ -854,6 +855,9 @@ class Servidor:
                 except asyncio.TimeoutError:
                     return None
                 except ws.ErrorWS as e:
+                    if e.codigo_cierre == 1008:
+                        log.warning("%s: demasiados frames de control WebSocket (%s): se corta",
+                                    con.ip, e.motivo)
                     con.cerrar_ws(e.codigo_cierre)
                     return None
                 except (ws.CierreWS, EOFError, ConnectionError, OSError):

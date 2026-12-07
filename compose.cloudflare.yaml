@@ -1,5 +1,5 @@
 # Servidor del truco publicado en internet por Cloudflare Quick Tunnel (wss:// con TLS).
-# Se levanta a mano en /opt/services/truco (no desde Coolify): ver deploy/CLOUDFLARE.md.
+# Se levanta a mano con docker compose en /opt/services/truco (stack aislado): ver deploy/CLOUDFLARE.md.
 #
 #   docker compose -f compose.cloudflare.yaml up -d --build
 #   docker compose -f compose.cloudflare.yaml logs cloudflared 2>&1 | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -n 1
