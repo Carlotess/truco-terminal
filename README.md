@@ -184,8 +184,9 @@ se dicte sin confusiones), por ejemplo `K7Q M2P`.
 ### Jugar en un servidor
 
 1. Los dos: `python3 truco.py` (en Windows `py truco.py`) → **4 Buscar un servidor** y la
-   dirección del servidor, por ejemplo `192.168.1.10` o `truco.ejemplo.net:4747`. La
-   última queda guardada.
+   dirección del servidor: puede ser una IP/puerto (`192.168.1.10`, `truco.ejemplo.net:4747`)
+   o una URL de túnel con WebSocket y TLS (`https://algo.trycloudflare.com`,
+   `algo.trycloudflare.com`, `wss://...` o `ws://...`). La última queda guardada.
 2. Uno toca **C** (crear sala): la pantalla muestra el código y queda esperando.
 3. El otro toca **U** (unirse con código) y escribe el código que le dictaron (mayúsculas,
    minúsculas, con o sin espacio: da igual). La partida empieza sola.
@@ -209,7 +210,7 @@ docker compose logs -f        # salas creadas, partidas, errores
 docker compose down           # apagarlo
 ```
 
-La imagen es `python:3.13-slim` con solo `truco_motor.py`, `truco_red.py` y
+La imagen es `python:3.13-slim` con solo `truco_motor.py`, `truco_red.py`, `truco_ws.py` y
 `truco_servidor.py`, corriendo con un usuario sin privilegios. `compose.yaml` publica el
 4747/tcp, reinicia el contenedor si se cae, lo revisa cada 30 s (healthcheck) y lo limita
 (solo lectura, sin capabilities, 128 MB, media CPU, 64 procesos). Se ajusta con variables
@@ -250,21 +251,33 @@ python3 truco_servidor.py --host 0.0.0.0 --puerto 4747 --max-salas 50
 | `--log NIVEL` / `--log-archivo RUTA` | Nivel del registro y archivo (por defecto, a la salida de errores) |
 | `--chequear` | No sirve: consulta al servidor y sale con 0 si contesta (lo usa el healthcheck) |
 | `--proxy-de REDES` | IP o subred (separadas por coma) de un túnel que manda el encabezado PROXY v1/v2. De ahí es obligatorio, y la IP que trae es la que cuenta para los límites. También `TRUCO_PROXY_DE`. 127.0.0.1 nunca lo necesita |
+| `--cf-de REDES` | IP o subred (separadas por coma) de `cloudflared`: de ahí exige WebSocket y cabecera `CF-Connecting-IP` válida. También `TRUCO_CF_DE`. 127.0.0.1 y `::1` nunca lo necesitan |
+| `--ws` | Aceptar WebSocket desde cualquier origen usando la IP TCP real (para pruebas locales sin Cloudflare; ignora `CF-Connecting-IP`) |
 | `--sala-unica --anunciar` | Una sola sala sin código, que aparece en la lista de la red local (como *Hostear*) |
+
+### En internet con Cloudflare Tunnel (recomendado, gratis y con TLS)
+
+`compose.cloudflare.yaml` levanta el servidor sin publicar puertos junto con `cloudflared` en
+modo Quick Tunnel ($0, sin dominio propio ni abrir puertos en el router). Los jugadores se
+conectan por WebSocket cifrado (`wss://`, TLS verificado) pegando la URL `*.trycloudflare.com`
+en **4 Buscar un servidor**. `cloudflared` queda aislado en una red propia sin acceso a la LAN,
+y el servidor exige `CF-Connecting-IP` para aplicar los límites por IP real. Los pasos de
+instalación, firewall, verificación y cómo sacar la URL actual están en
+[deploy/CLOUDFLARE.md](deploy/CLOUDFLARE.md).
 
 ### En internet con playit.gg
 
-`compose.playit.yaml` levanta el servidor sin publicar puertos, junto con el agente de
-[playit.gg](https://playit.gg), que hace de túnel. El túnel manda el encabezado PROXY con la
-IP real de cada jugador. El agente queda en una red propia sin acceso a la LAN. Los pasos de
-instalación, el firewall, las verificaciones y cómo cortarlo están en
-[deploy/PLAYIT.md](deploy/PLAYIT.md).
+`playit.gg` pasó los túneles TCP genéricos a su plan Premium; para publicar gratis y con TLS
+usá Cloudflare Tunnel ([deploy/CLOUDFLARE.md](deploy/CLOUDFLARE.md)). Si igual tenés cuenta
+con túnel TCP en [playit.gg](https://playit.gg), `compose.playit.yaml` y
+[deploy/PLAYIT.md](deploy/PLAYIT.md) siguen soportados con encabezado PROXY.
 
 ### Seguridad del servidor
 
-- **Sin cifrado todavía (TLS llega en una etapa posterior)**: las jugadas, los nombres y
-  los códigos viajan en claro. Usalo en la red de casa o dentro de una VPN; no lo publiques
-  en internet abriendo el puerto en el router.
+- **TLS con Cloudflare Tunnel (`wss://`)**: al publicar con `compose.cloudflare.yaml`, el
+  tráfico de los jugadores viaja cifrado con TLS real (verificando certificado y hostname)
+  hasta Cloudflare. En TCP directo (LAN / `compose.yaml` / `playit.gg`), las jugadas viajan
+  en claro: no publiques el puerto 4747 directo en el router.
 - El servidor no confía en el cliente: valida cada jugada con el motor y le manda a cada
   uno solo su vista (nunca las cartas del rival ni el mazo).
 - Límites: 1 KB por línea, JSON plano y poco anidado, ráfaga de 30 mensajes (15 por

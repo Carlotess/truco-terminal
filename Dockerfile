@@ -9,8 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin truco
 
 WORKDIR /app
-# solo los tres módulos que usa el servidor (el motor, el protocolo y el servidor)
-COPY --chown=root:root --chmod=0444 truco_motor.py truco_red.py truco_servidor.py ./
+# solo los cuatro módulos que usa el servidor (motor, protocolo, WebSocket y servidor)
+COPY --chown=root:root --chmod=0444 truco_motor.py truco_red.py truco_ws.py truco_servidor.py ./
 
 USER truco
 EXPOSE 4747/tcp

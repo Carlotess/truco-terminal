@@ -1,5 +1,9 @@
 # Truco en internet con playit.gg (laboratorio)
 
+> **Nota:** `playit.gg` pasó los túneles TCP genéricos a su plan Premium. Si buscás una
+> alternativa **gratuita y con TLS (`wss://`)**, usá **Cloudflare Tunnel** siguiendo
+> [deploy/CLOUDFLARE.md](CLOUDFLARE.md).
+
 Pasos para copiar en la terminal de Cockpit del laboratorio, de a un bloque. No usa Coolify,
 ni su red, ni su Traefik: va con `docker compose` a mano en `/opt/services/truco`.
 

@@ -25,6 +25,7 @@ import threading
 import time
 
 import truco_red as red
+import truco_ws as ws
 from truco_motor import META, OTRO, Jugador, Mesa
 
 log = logging.getLogger("truco.servidor")
@@ -49,6 +50,8 @@ INACTIVIDAD_SALA = 20 * 60.0    # una partida sin ninguna jugada este tiempo se 
 VIDA_SALA = 6 * 3600.0      # ninguna sala dura más que esto
 BARRIDO = 15.0              # cada cuánto se revisan vencimientos y se limpian contadores
 ESPERA_PROXY = 5.0          # el encabezado PROXY tiene que llegar entero en este tiempo
+ESPERA_WS = ws.ESPERA_HANDSHAKE     # el handshake HTTP/WS tiene que llegar entero en este tiempo
+KEEPALIVE_WS = 25.0         # ping WebSocket periódico para evitar cortes por inactividad (~100 s en CF)
 MAX_PROXY_V1 = 107          # largo máximo de la línea PROXY v1 (con \r\n), según la norma
 MAX_PROXY_V2 = 512          # bytes de direcciones y TLV que se aceptan en un encabezado v2
 FIRMA_PROXY_V2 = b"\r\n\r\n\x00\r\nQUIT\n"
@@ -155,17 +158,46 @@ class Conexion:
         self.errores = 0
         self._cubeta = float(MAX_MENSAJES)
         self._t_cubeta = time.monotonic()
+        self.ws = None              # LectorWSAsync si la conexión subió a WebSocket
+        self._inicial = b""         # byte inicial ya leído al distinguir TCP de HTTP en --ws
+        self._ultimo_tx = time.monotonic()
+        self._keepalive = None      # TimerHandle del ping WebSocket periódico
 
-    def enviar(self, msg):
+    def _escribir_crudo(self, datos):
         if self.cerrada:
             return
         try:
-            self.writer.write(red.codificar(msg))
+            self.writer.write(datos)
+            self._ultimo_tx = time.monotonic()
             if self.writer.transport.get_write_buffer_size() > MAX_SALIDA:
                 log.warning("%s no lee lo que se le manda: se corta", self.ip)
                 self.cerrar()
         except (OSError, RuntimeError, AttributeError):
             self.cerrar()
+
+    def enviar(self, msg):
+        if self.cerrada:
+            return
+        datos = red.codificar(msg)
+        if self.ws is not None:
+            datos = ws.frame_texto(datos.rstrip(b"\n"), enmascarar=False)
+        self._escribir_crudo(datos)
+
+    def enviar_ping_ws(self, payload=b"truco"):
+        if self.ws is not None and not self.cerrada:
+            self._escribir_crudo(ws.frame_ping(payload, enmascarar=False))
+
+    def enviar_pong_ws(self, payload=b""):
+        if self.ws is not None and not self.cerrada:
+            self._escribir_crudo(ws.frame_pong(payload, enmascarar=False))
+
+    def cerrar_ws(self, codigo=1000):
+        if self.ws is not None and not self.cerrada:
+            try:
+                self.writer.write(ws.frame_close(codigo, enmascarar=False))
+            except (OSError, RuntimeError, AttributeError):
+                pass
+        self.cerrar()
 
     def error(self, codigo):
         self.enviar({"t": "error", "codigo": codigo})
@@ -180,6 +212,9 @@ class Conexion:
         return True
 
     def cerrar(self):
+        if self._keepalive is not None:
+            self._keepalive.cancel()
+            self._keepalive = None
         if not self.cerrada:
             self.cerrada = True
             try:
@@ -435,7 +470,8 @@ class Servidor:
                  max_salas_ip=MAX_SALAS_IP, max_nuevas_ip=MAX_NUEVAS_IP,
                  espera_sala=_DEFECTO, inactividad_sala=INACTIVIDAD_SALA, vida_sala=VIDA_SALA,
                  lista_publica=False, barrido=BARRIDO, proxy_de=None,
-                 espera_proxy=ESPERA_PROXY):
+                 espera_proxy=ESPERA_PROXY, cf_de=None, espera_ws=ESPERA_WS,
+                 aceptar_ws=False, keepalive_ws=KEEPALIVE_WS):
         self.host = host
         self.puerto = puerto
         self.sala_unica = sala_unica
@@ -461,11 +497,18 @@ class Servidor:
         # es obligatorio y su IP de origen es la que cuenta para los límites
         self.proxy_de = redes_proxy(proxy_de) if isinstance(proxy_de, str) else list(proxy_de or [])
         self.espera_proxy = espera_proxy
+        # conexiones que llegan por Cloudflare Tunnel (cloudflared): exigen WebSocket y
+        # cabecera CF-Connecting-IP única y válida; esa IP cuenta para los límites
+        self.cf_de = redes_proxy(cf_de) if isinstance(cf_de, str) else list(cf_de or [])
+        self.espera_ws = espera_ws
+        self.aceptar_ws = bool(aceptar_ws)
+        self.keepalive_ws = keepalive_ws
         self._barrendero = None
         self._nuevas = collections.defaultdict(collections.deque)
         self.salas = {}
         self.conexiones = set()
         self._en_proxy = 0
+        self._en_ws = 0
         self.por_ip = collections.Counter()
         self._fallos = collections.defaultdict(collections.deque)
         self.loop = None
@@ -511,7 +554,7 @@ class Servidor:
                     h.cancel()
         for con in list(self.conexiones):
             con.enviar({"t": "cerrando"})
-            con.cerrar()
+            con.cerrar_ws(1001)
         self.salas.clear()
         if self._server is not None:
             self._server.close()
@@ -612,6 +655,9 @@ class Servidor:
         d.append(ahora)
         return len(d) > self.max_nuevas_ip
 
+    def _ocupadas(self):
+        return len(self.conexiones) + self._en_proxy + self._en_ws
+
     def requiere_proxy(self, ip):
         """True si la conexión viene del túnel y tiene que traer el encabezado PROXY.
         127.0.0.1 y ::1 nunca (el healthcheck se conecta desde adentro del contenedor)."""
@@ -625,12 +671,69 @@ class Servidor:
             return False
         return any(a.version == r.version and a in r for r in self.proxy_de)
 
+    def requiere_cf(self, ip):
+        """True si la conexión viene de cloudflared y tiene que hablar WebSocket con
+        CF-Connecting-IP. 127.0.0.1 y ::1 quedan exentas (healthcheck TCP)."""
+        if not self.cf_de:
+            return False
+        try:
+            a = _ip_normal(ip)
+        except ValueError:
+            return False
+        if str(a) in ("127.0.0.1", "::1"):
+            return False
+        return any(a.version == r.version and a in r for r in self.cf_de)
+
+    def _programar_keepalive(self, con):
+        if con.cerrada or con.ws is None or not self.keepalive_ws or self.loop is None:
+            return
+
+        def tick():
+            con._keepalive = None
+            if con.cerrada:
+                return
+            if time.monotonic() - con._ultimo_tx >= self.keepalive_ws * 0.9:
+                con.enviar_ping_ws()
+            self._programar_keepalive(con)
+
+        con._keepalive = self.loop.call_later(self.keepalive_ws, tick)
+
     async def _atender(self, reader, writer):
         con = Conexion(reader, writer)
         self.conexiones_vistas += 1
+        resp_ws = None
         try:
-            if self.requiere_proxy(con.ip):
-                if len(self.conexiones) + self._en_proxy >= self.max_conexiones:
+            if self.requiere_cf(con.ip):
+                if self._ocupadas() >= self.max_conexiones:
+                    con.cerrar()
+                    return
+                self._en_ws += 1
+                try:
+                    resp_ws, real, _ruta, resto = await ws.leer_handshake_servidor(
+                        reader, exigir_cf_ip=True, espera=self.espera_ws)
+                except asyncio.TimeoutError:
+                    motivo, err_http = "tiempo", None
+                except ws.ErrorHandshake as e:
+                    motivo, err_http = e.codigo, (None if e.codigo == "eof" else e)
+                except (ConnectionError, OSError):
+                    motivo, err_http = "cortada", None
+                else:
+                    motivo, err_http = None, None
+                finally:
+                    self._en_ws -= 1
+                if motivo is not None:
+                    log.warning("%s: conexión de Cloudflare sin WebSocket/CF-Connecting-IP válido (%s): se corta",
+                                con.ip, motivo)
+                    if err_http is not None:
+                        con._escribir_crudo(ws.respuesta_error_http(err_http))
+                    con.cerrar()
+                    return
+                con.ip = real
+                con.ws = ws.LectorWSAsync(reader, inicial=resto,
+                                          max_payload=red.MAX_LINEA_CLIENTE,
+                                          exigir_mascara=True)
+            elif self.requiere_proxy(con.ip):
+                if self._ocupadas() >= self.max_conexiones:
                     con.cerrar()
                     return
                 self._en_proxy += 1
@@ -652,13 +755,49 @@ class Servidor:
                     con.cerrar()
                     return
                 con.ip = real
+            elif self.aceptar_ws:
+                if self._ocupadas() >= self.max_conexiones:
+                    con.cerrar()
+                    return
+                self._en_ws += 1
+                try:
+                    primero = await asyncio.wait_for(reader.read(1), self.espera_ws)
+                    if not primero:
+                        motivo, err_http = "eof", None
+                    elif primero == b"{":
+                        con._inicial = primero
+                        motivo, err_http = None, None
+                    else:
+                        # --ws local: exige WebSocket válido e ignora CF-Connecting-IP / X-Forwarded-For
+                        resp_ws, _cf, _ruta, resto = await ws.leer_handshake_servidor(
+                            reader, exigir_cf_ip=False, espera=self.espera_ws, inicial=primero)
+                        con.ws = ws.LectorWSAsync(reader, inicial=resto,
+                                                  max_payload=red.MAX_LINEA_CLIENTE,
+                                                  exigir_mascara=True)
+                        motivo, err_http = None, None
+                except asyncio.TimeoutError:
+                    motivo, err_http = "tiempo", None
+                except ws.ErrorHandshake as e:
+                    motivo, err_http = e.codigo, (None if e.codigo == "eof" else e)
+                except (ConnectionError, OSError):
+                    motivo, err_http = "cortada", None
+                finally:
+                    self._en_ws -= 1
+                if motivo is not None:
+                    if err_http is not None:
+                        log.warning("%s: handshake WebSocket inválido (%s): se corta", con.ip, motivo)
+                        con._escribir_crudo(ws.respuesta_error_http(err_http))
+                    con.cerrar()
+                    return
             if self._demasiadas_nuevas(con.ip):
                 con.cerrar()        # sin contestar: ni siquiera vale la pena
                 return
-            if len(self.conexiones) + self._en_proxy >= self.max_conexiones \
+            if resp_ws is not None:
+                con._escribir_crudo(resp_ws)
+            if self._ocupadas() >= self.max_conexiones \
                     or self.por_ip[con.ip] >= self.max_por_ip:
                 con.error("lleno")
-                con.cerrar()
+                con.cerrar_ws(1000)
                 return
         except BaseException:
             con.cerrar()
@@ -684,18 +823,54 @@ class Servidor:
                 except Exception:       # noqa: BLE001
                     log.exception("error al desconectar de la sala %s", sala.codigo)
 
-    async def _leer(self, con, espera):
+    async def _leer_linea_tcp(self, con, espera):
+        if con._inicial:
+            prefijo = con._inicial
+            con._inicial = b""
+            resto = await asyncio.wait_for(con.reader.readuntil(b"\n"), espera)
+            linea = prefijo + resto
+            if len(linea) > red.MAX_LINEA_CLIENTE + 1:
+                raise asyncio.LimitOverrunError("linea_larga", len(linea))
+            return linea
+        return await asyncio.wait_for(con.reader.readuntil(b"\n"), espera)
+
+    async def _leer(self, con, espera, *, es_saludo=False):
         """El próximo mensaje válido del cliente, o None si hay que cortar."""
+        fin_saludo = time.monotonic() + espera if es_saludo else None
         while not con.cerrada:
-            try:
-                linea = await asyncio.wait_for(con.reader.readuntil(b"\n"), espera)
-            except asyncio.TimeoutError:
+            plazo = max(0.0, fin_saludo - time.monotonic()) if es_saludo else espera
+            if es_saludo and plazo <= 0:
                 return None
-            except asyncio.LimitOverrunError:
-                con.error("linea_larga")
-                return None
-            except (asyncio.IncompleteReadError, ConnectionError, OSError):
-                return None
+            if con.ws is not None:
+                try:
+                    linea = await asyncio.wait_for(
+                        con.ws.leer_mensaje(
+                            on_ping=con.enviar_pong_ws,
+                            on_close=con.cerrar_ws,
+                            devolver_control=True,
+                        ),
+                        plazo,
+                    )
+                except asyncio.TimeoutError:
+                    return None
+                except ws.ErrorWS as e:
+                    con.cerrar_ws(e.codigo_cierre)
+                    return None
+                except (ws.CierreWS, EOFError, ConnectionError, OSError):
+                    return None
+                if linea is None:
+                    # frame de control Ping/Pong atendido: sigue esperando (renueva silencio_max)
+                    continue
+            else:
+                try:
+                    linea = await self._leer_linea_tcp(con, plazo)
+                except asyncio.TimeoutError:
+                    return None
+                except asyncio.LimitOverrunError:
+                    con.error("linea_larga")
+                    return None
+                except (asyncio.IncompleteReadError, ConnectionError, OSError):
+                    return None
             if not con.permitir():
                 con.error("muy_rapido")
                 return None
@@ -716,11 +891,12 @@ class Servidor:
         return None
 
     async def _sesion(self, con):
-        msg = await self._leer(con, self.espera_hola)
+        msg = await self._leer(con, self.espera_hola, es_saludo=True)
         if msg is None:
             return
         if not self._saludo(con, msg):
             return
+        self._programar_keepalive(con)
         while not con.cerrada:
             msg = await self._leer(con, self.silencio_max)
             if msg is None:
@@ -890,11 +1066,17 @@ async def _servir(args):
                         max_salas=args.max_salas, max_conexiones=args.max_conexiones,
                         max_por_ip=args.max_por_ip, max_salas_ip=args.max_salas_ip,
                         espera_sala=None if args.sala_unica else args.espera_sala * 60,
-                        lista_publica=args.lista, proxy_de=args.proxy_de)
+                        lista_publica=args.lista, proxy_de=args.proxy_de,
+                        cf_de=args.cf_de, aceptar_ws=args.ws)
     await servidor.iniciar()
     if servidor.proxy_de:
         log.info("encabezado PROXY obligatorio desde %s",
                  ", ".join(str(r) for r in servidor.proxy_de))
+    if servidor.cf_de:
+        log.info("WebSocket + CF-Connecting-IP obligatorio desde %s",
+                 ", ".join(str(r) for r in servidor.cf_de))
+    if servidor.aceptar_ws:
+        log.info("WebSocket habilitado para conexiones directas (--ws)")
     try:
         await asyncio.Event().wait()
     finally:
@@ -953,6 +1135,13 @@ def main(argv=None):
                     help="IP o subred (separadas por coma) del túnel que manda el encabezado "
                          "PROXY v1/v2: de ahí es obligatorio y su IP de origen es la que cuenta "
                          "(por defecto TRUCO_PROXY_DE; vacío: ninguna)")
+    ap.add_argument("--cf-de", default=os.environ.get("TRUCO_CF_DE", ""), metavar="REDES",
+                    help="IP o subred (separadas por coma) de cloudflared: de ahí se exige "
+                         "WebSocket y cabecera CF-Connecting-IP válida "
+                         "(por defecto TRUCO_CF_DE; vacío: ninguna)")
+    ap.add_argument("--ws", action="store_true",
+                    help="aceptar WebSocket desde cualquier origen usando la IP TCP real "
+                         "(para pruebas locales sin Cloudflare)")
     ap.add_argument("--chequear", action="store_true",
                     help="no servir: consultar al servidor de --host/--puerto y salir con 0 si "
                          "contesta (healthcheck)")
@@ -966,6 +1155,10 @@ def main(argv=None):
         args.proxy_de = redes_proxy(args.proxy_de)
     except ValueError:
         ap.error("--proxy-de: IP o subred inválida")
+    try:
+        args.cf_de = redes_proxy(args.cf_de)
+    except ValueError:
+        ap.error("--cf-de: IP o subred inválida")
     if args.max_conexiones is None:
         args.max_conexiones = 2 * args.max_salas + 16
     if args.log_archivo:        # (basicConfig recién acepta encoding desde 3.9)
