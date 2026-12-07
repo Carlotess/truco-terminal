@@ -367,6 +367,17 @@ def rotulo(nombre, ancho=10):
     return (nombre or "RIVAL").upper()[:ancho].strip() or "RIVAL"
 
 
+def _rotulo_fila(rival, x_mesa):
+    """(columna, texto) del nombre del rival a la izquierda de su fila en la mesa.
+    Si entra en la columna de rótulos va centrado (como "VOS"); si no, ocupa el margen
+    izquierdo terminando en el mismo lugar, y solo si ni así entra se abrevia con "…"."""
+    w = LABEL_MESA - 1
+    if ancho_visible(rival) <= w:
+        return x_mesa, rellenar(rival, w, "centro") + " "
+    texto = recortar(rival, w + x_mesa)
+    return x_mesa + w - ancho_visible(texto), texto + " "
+
+
 def _la(rival):
     """ "la CPU" o el nombre: para "La CPU ganó…" / "Ana ganó…"."""
     return "La CPU" if rival == "CPU" else rival
@@ -605,7 +616,8 @@ def armar_tablero(st, pie="", ancho=ANCHO_MAX, alto=45, motor=None):
     for fila_rel in range(R):
         piezas = [(c, l[fila_rel]) for c, l in cajas_cpu]
         if fila_rel == R // 2:
-            piezas.append((x_mesa, FG_CYAN + BOLD + rival[:LABEL_MESA - 1].center(LABEL_MESA - 1) + " " + RESET))
+            x_rot, texto_rot = _rotulo_fila(rival, x_mesa)
+            piezas.append((x_rot, FG_CYAN + BOLD + texto_rot + RESET))
         filas.append(_componer(ancho_juego, piezas))
 
     # Franja intermedia entre CPU y VOS: ganador de cada ronda o indicador en juego
@@ -1707,16 +1719,23 @@ class Interfaz:
             if len(pie) + len(extra) > min(cols, ANCHO_MAX) - 2:
                 extra = ""
         pie += extra
+        olvidado = False
         if self.motor and self._previo is not None and (cols, filas, modo) != self._previo[:3]:
             # tras limpiar la pantalla algunas terminales (ghostty) descartan los datos de
             # las imágenes kitty: se vuelven a transmitir
             self.motor.kitty_olvidar()
+            olvidado = True
         r = armar_tablero(self.st, pie, cols, filas, self.motor)
+        medidas = r[2] if r else None
+        actual = (cols, filas, modo, medidas)
+        if (self.motor and not olvidado and self._previo is not None and actual != self._previo):
+            # solo cambiaron las medidas: igual se limpia, así que también se olvida
+            self.motor.kitty_olvidar()
+            r = armar_tablero(self.st, pie, cols, filas, self.motor)
         if r:
             lineas, imagenes, medidas = r
         else:
             lineas, imagenes, medidas = None, [], None
-        actual = (cols, filas, modo, medidas)
         if self.motor and self._previo and self._previo[:2] != (cols, filas):
             celda = None
             if getattr(self.motor, "_celda_por_vt", False):
@@ -2341,10 +2360,13 @@ class Pantalla:
         cols, filas = self.t.tamano()
         modo = self.motor.modo if self.motor else "ascii"
         actual = (cols, filas, modo)
-        if self.motor and self._previo is not None and actual != self._previo:
+        limpiar = actual != self._previo        # también el primer dibujo de esta pantalla
+        if self.motor and limpiar:
+            # \033[2J: ghostty descarta los datos de las imágenes kitty ya mandadas (por
+            # ejemplo los anchos del menú), así que hay que volver a transmitirlas
             self.motor.kitty_olvidar()
         lineas, imagenes = armar_pantalla(cols, filas, titulo, cuerpo, pie, self.motor, cartas)
-        antes = "\033[2J" if actual != self._previo else ""
+        antes = "\033[2J" if limpiar else ""
         if self.motor:
             antes += self.motor.antes_de_dibujar()
         self._previo = actual

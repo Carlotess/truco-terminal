@@ -4,6 +4,7 @@ import io
 import json
 import os
 import random
+import re
 import sys
 import tempfile
 import threading
@@ -222,6 +223,23 @@ class TestNombreEnLaMesa(unittest.TestCase):
         texto = quitar_ansi("\n".join(truco.armar_tablero(self.estado("CPU"), "", 96, 40)[0]))
         self.assertIn("MANO: CPU", texto)
         self.assertIn("GANA CPU", texto)
+
+    def test_nombre_entero_al_costado_de_la_mesa(self):
+        rotulo = re.compile(r"(\S+) +┆")         # el rótulo de la fila, antes de la 1ª ranura
+        st = self.estado("Pedro")
+        st.mesa_cpu = [None, None, None]
+        for ancho in (80, 96):
+            lineas = [quitar_ansi(l) for l in truco.armar_tablero(st, "", ancho, 40)[0]]
+            nombres = [m.group(1) for l in lineas for m in [rotulo.match(l.strip())] if m]
+            self.assertIn("PEDRO", nombres, ancho)
+        # "CPU" y los nombres cortos quedan centrados en su columna, como antes
+        self.assertEqual(truco._rotulo_fila("CPU", 10), (10, "CPU  "))
+        self.assertEqual(truco._rotulo_fila("ANA", 10), (10, "ANA  "))
+        # más largo: usa el margen izquierdo y termina donde termina "VOS"
+        self.assertEqual(truco._rotulo_fila("PEDRO", 10), (9, "PEDRO "))
+        # sin margen, se abrevia con "…" y no se sale de la pantalla
+        self.assertEqual(truco._rotulo_fila("PEDRO", 0), (0, "PED… "))
+        self.assertEqual(truco._rotulo_fila("MAXIMILIANO", 3), (0, "MAXIMI… "))
 
     def test_nombres_largos_no_desarman_la_mesa(self):
         st = self.estado("Maximiliano Ex")
