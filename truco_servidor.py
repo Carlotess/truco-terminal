@@ -280,7 +280,8 @@ class Sala:
                          rng=self.rng, mano=mano)
         log.info("sala %s: %s contra %s", self.codigo, self.nombre("J"), self.nombre("C"))
         for q in ("J", "C"):
-            self.enviar(q, {"t": "sala", "estado": "lista", "rival": self.nombre(OTRO[q])})
+            self.enviar(q, {"t": "sala", "estado": "lista", "rival": self.nombre(OTRO[q]),
+                            "meta": self.meta})
         self._repartir()
 
     def _repartir(self):
@@ -387,7 +388,8 @@ class Sala:
         con.enviar({"t": "bienvenida", "v": red.VERSION, "sala": self.codigo,
                     "token": a.token, "nombre": a.nombre})
         if self.mesa is not None:
-            con.enviar({"t": "sala", "estado": "lista", "rival": self.nombre(OTRO[q])})
+            con.enviar({"t": "sala", "estado": "lista", "rival": self.nombre(OTRO[q]),
+                        "meta": self.meta})
             self.reenviar(q)
             if viejo is None:
                 self.enviar(OTRO[q], {"t": "rival", "estado": "volvio"})
@@ -576,7 +578,7 @@ class Servidor:
         if self.sala_unica and esperando:
             s = esperando[0]
             self.anuncio = {"nombre": s.nombre("J"), "puerto": self.puerto, "sala": s.codigo,
-                            "ip": self.ip_principal}
+                            "ip": self.ip_principal, "meta": s.meta}
         else:
             self.anuncio = None
 
@@ -924,8 +926,8 @@ def main(argv=None):
                     "dicta al rival. Sin TLS: no lo expongas a internet sin protegerlo.")
     ap.add_argument("--host", default="0.0.0.0", help="dirección donde escuchar (por defecto todas)")
     ap.add_argument("--puerto", type=int, default=red.PUERTO, help=f"puerto TCP (por defecto {red.PUERTO})")
-    ap.add_argument("--a", dest="meta", type=int, choices=[15, 30], default=META,
-                    help="a cuántos puntos son los partidos")
+    ap.add_argument("--a", dest="meta", type=int, choices=[15, 18, 30], default=META,
+                    help="a cuántos puntos son los partidos (15, 18 o 30; por defecto 30)")
     ap.add_argument("--max-salas", type=_positivo, default=MAX_SALAS,
                     help=f"salas abiertas a la vez (por defecto {MAX_SALAS})")
     ap.add_argument("--max-conexiones", type=_positivo,

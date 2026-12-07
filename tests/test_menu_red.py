@@ -199,6 +199,16 @@ class TestPausaConTiempo(unittest.TestCase):
         with self.assertRaises(truco.Interrumpir):
             ui.pedir("pie", {"1"})
 
+    def test_pausa_captura_interrumpir_al_cancelar_menu(self):
+        t = TerminalPausa(teclas=["Q", truco.REDIBUJAR, "N"])
+        ui = truco.Interfaz(t, truco.Estado())
+        ui.permitir_menu = True
+        llamadas = []
+        ui.al_despertar = lambda: llamadas.append(1) or True
+        ui.pausa(0.15, "{s}")
+        self.assertEqual(llamadas, [1])
+        self.assertTrue(ui.permitir_menu)
+
 
 class TestNombreEnLaMesa(unittest.TestCase):
     def estado(self, rival):
@@ -555,6 +565,433 @@ class TestPartidaRedEnPantalla(unittest.TestCase):
         self.assertIn("Salas en la red local", t.texto())
         self.assertIn(f"127.0.0.1:{s.puerto}", t.texto())
         self.assertIn("se fue", aviso)
+
+
+class TestMejorasMenuYPartida(unittest.TestCase):
+    """Tests para selector 18/30, salida limpia al menú y cartel final de ganador."""
+
+    def setUp(self):
+        self.cache = tempfile.TemporaryDirectory()
+        self.p_cache = mock.patch.object(truco, "CARPETA_CACHE", self.cache.name)
+        self.p_cache.start()
+        self.p_cfg = mock.patch.dict(os.environ, {"TRUCO_CONFIG": os.path.join(self.cache.name, "c.json")})
+        self.p_cfg.start()
+        self.parar = threading.Event()
+
+    def tearDown(self):
+        self.parar.set()
+        self.p_cfg.stop()
+        self.p_cache.stop()
+        self.cache.cleanup()
+
+    def test_elegir_meta_con_flechas_numeros_y_esc(self):
+        # Por defecto 30: Enter elige 30
+        t = TerminalBot(teclas=["\n"])
+        self.assertEqual(truco.elegir_meta(truco.Pantalla(t), "Contra la CPU", 30), 30)
+        # Arriba/Abajo/Izquierda/Derecha alternan a 18
+        for flecha in (truco.ARRIBA, truco.ABAJO, truco.IZQUIERDA, truco.DERECHA):
+            t = TerminalBot(teclas=[flecha, "\n"])
+            self.assertEqual(truco.elegir_meta(truco.Pantalla(t), "Contra la CPU", 30), 18)
+        # Números directos 1 y 2
+        self.assertEqual(truco.elegir_meta(truco.Pantalla(TerminalBot(teclas=["1"])), "Hostear", 30), 18)
+        self.assertEqual(truco.elegir_meta(truco.Pantalla(TerminalBot(teclas=["2"])), "Hostear", 18), 30)
+        # Esc cancela
+        self.assertIsNone(truco.elegir_meta(truco.Pantalla(TerminalBot(teclas=[truco.ESC])), "Hostear", 30))
+
+    def test_salir_al_menu_en_cpu_calla_audio_y_permite_reiniciar(self):
+        class AudioEspia:
+            activa = True
+            disponible = True
+            activos = True
+            deshabilitados = False
+
+            def __init__(self):
+                self.callados = 0
+
+            def decir(self, *a):
+                pass
+
+            def desliz(self):
+                pass
+
+            def repartir(self):
+                pass
+
+            def callar(self):
+                self.callados += 1
+
+        voces = AudioEspia()
+        efectos = AudioEspia()
+        # Menú -> 1 (CPU) -> 1 (18 pts) -> Q (confirmar) -> N (cancelar) -> Q -> S (volver al menú)
+        # -> 1 (CPU otra vez) -> 2 (30 pts) -> Q -> S (volver al menú) -> Q (salir)
+        t = TerminalBot(teclas=["1", "1", "Q", "N", "Q", "S", "1", "2", "Q", "S", "Q"])
+        args = args_red(meta=30, semilla=3)
+        truco.correr_menu(t, None, voces, efectos, args, {"nombre": "Ana"})
+        texto = t.texto()
+        self.assertIn("[Q] Menú", texto)
+        self.assertIn("¿Salir de la partida y volver al menú principal?", texto)
+        self.assertIn("VOS: 0/18", texto)
+        self.assertIn("VOS: 0/30", texto)
+        self.assertIn("Saliste de la partida.", texto)
+        self.assertGreaterEqual(voces.callados, 2)
+        self.assertGreaterEqual(efectos.callados, 2)
+
+    def test_salir_al_menu_en_host_online_cierra_servidor_y_log(self):
+        creados = []
+        original = srv.ServidorEnHilo
+
+        class Registrado(original):
+            def __init__(self, **k):
+                k["pausa_mano"] = 0.05
+                super().__init__(**k)
+                creados.append(self)
+
+        eventos_rival = []
+
+        def invitado():
+            while not creados or not creados[-1].puerto:
+                time.sleep(0.01)
+            time.sleep(0.15)
+            c = red.ClienteRed("127.0.0.1", creados[-1].puerto, "Beto")
+            c.conectar()
+            fin = time.monotonic() + 5
+            while time.monotonic() < fin and not self.parar.is_set():
+                m = c.recibir(0.05)
+                if m:
+                    eventos_rival.append(m)
+                    if m["t"] == "rival" and m["estado"] == "se_fue":
+                        break
+                    if m["t"] == "estado" and m["vista"]["quien_actua"] == "J":
+                        c.enviar({"t": "accion", "seq": m["vista"]["seq"], "a": m["vista"]["acciones"][0]})
+            c.cerrar(chau=False)
+
+        hilo = threading.Thread(target=invitado, daemon=True)
+        hilo.start()
+
+        voces = mock.MagicMock(activa=True, disponible=True)
+        efectos = mock.MagicMock(activos=True, deshabilitados=False)
+        # Menú -> 2 (Hostear) -> 1 (18 pts) -> al llegar la mesa: Q -> S -> vuelve al menú -> Q salir
+        salio = [False]
+
+        def elegir_host(pie):
+            if "Sí, volver al menú" in pie:
+                salio[0] = True
+                return "S"
+            if "[Q] Menú" in pie or "Juega" in pie or "Jugar" in pie:
+                return "Q"
+            return "\n"
+
+        t = TerminalBot(elegir_host, teclas=["2", "1"])
+        # Después de volver al menú principal, salir con Q
+        orig_leer = t.leer_tecla
+
+        def leer_con_cierre(espera=None, flechas=False, crudo=False):
+            if salio[0] and "Elegí cómo jugar" in "\n".join(t.frames[-1]):
+                return "Q"
+            return orig_leer(espera=espera, flechas=flechas, crudo=crudo)
+
+        t.leer_tecla = leer_con_cierre
+        with mock.patch.object(srv, "ServidorEnHilo", Registrado):
+            truco.correr_menu(t, None, voces, efectos, args_red(meta=30), {"nombre": "Ana"})
+        hilo.join(3)
+        self.assertTrue(creados)
+        self.assertEqual(creados[-1].servidor.meta, 18)
+        self.assertFalse(creados[-1].loop.is_running())
+        self.assertGreaterEqual(voces.callar.call_count, 1)
+        self.assertGreaterEqual(efectos.callar.call_count, 1)
+        # El archivo servidor.log se cerró sin quedar bloqueado en Windows
+        log_path = os.path.join(self.cache.name, "servidor.log")
+        if os.path.exists(log_path):
+            os.unlink(log_path)
+        self.assertIn("Partido a 18 puntos", t.texto())
+        self.assertTrue(any(m.get("t") == "estado" and m["vista"]["meta"] == 18 for m in eventos_rival))
+
+    def test_hostear_anuncia_y_juega_a_18_puntos_en_red(self):
+        import socket
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("127.0.0.1", 0))
+        puerto_udp = s.getsockname()[1]
+        s.close()
+        sv = srv.ServidorEnHilo(host="127.0.0.1", puerto=0, sala_unica=True, meta=18,
+                                anunciar=True, puerto_anuncio=puerto_udp, pausa_mano=0.05,
+                                rng=random.Random(7))
+        sv.iniciar()
+        self.addCleanup(sv.detener)
+        host_cli = red.ClienteRed("127.0.0.1", sv.puerto, "Ana", crear=True)
+        host_cli.conectar()
+        self.addCleanup(lambda: host_cli.cerrar(chau=False))
+        salas = red.buscar_salas(espera=0.4, puerto=puerto_udp, destinos=["127.0.0.1"])
+        self.assertEqual(len(salas), 1)
+        self.assertEqual(salas[0]["meta"], 18)
+        self.assertIn("(18 pts)", quitar_ansi(truco._opcion_sala(salas[0], 56, True)))
+        # Jugar hasta el final a 18 puntos desde el cliente
+        threading.Thread(target=bot_cliente, args=(host_cli, self.parar), daemon=True).start()
+        t = TerminalBot(jugador_pie)
+        aviso = truco.unirse(t, truco.Pantalla(t), {}, args_red(nombre="Beto"),
+                             destino=f"127.0.0.1:{sv.puerto}")
+        texto = t.texto()
+        self.assertIn("/18 │ ANA", texto)
+        self.assertIn("Partido a 18 puntos", texto)
+        self.assertIn("╔", texto)
+        self.assertIn("╚", texto)
+        self.assertRegex(aviso, r"^Última partida: ")
+
+    def test_cartel_ganador_interactivo_resize_y_todos_los_modos(self):
+        import cartas_imagen as ci
+        # Teclas accidentales ('1', 'X') no cierran el cartel en terminal interactiva;
+        # REDIBUJAR adapta tamaño (incluso chica 40x12 sin cortar ╚═══╝) y Enter cierra.
+        tamanos = iter([(96, 40), (40, 12), (96, 40), (96, 40)])
+
+        class TermResize(TerminalPausa):
+            def __init__(self):
+                super().__init__(teclas=["1", truco.REDIBUJAR, "J"])
+                self._tam = (96, 40)
+
+            def tamano(self):
+                self._tam = next(tamanos, self._tam)
+                return self._tam
+
+        t = TermResize()
+        accion = truco.mostrar_cartel_final(
+            t, None, "★ ¡GANASTE LA PARTIDA! ★", truco.FG_GREEN, "¡Fin del partido!",
+            (18, 12), 18, rival="CPU", yo="VOS", detalle="¡GANASTE LA MANO! +2 pt(s).",
+            permitir_revancha=True)
+        self.assertEqual(accion, "jugar")
+        # Todos los frames tienen marco completo arriba y abajo
+        for frame in t.frames:
+            unido = "\n".join(frame)
+            self.assertIn("╔", unido)
+            self.assertIn("╚", unido)
+            self.assertIn("¡GANASTE LA PARTIDA!", unido)
+            self.assertIn("Partido a 18 puntos", unido)
+        # Probar render del cartel en los 4 modos de cartas (sixel, kitty, bloques, ascii)
+        for modo in truco.MODOS_CARTAS:
+            motor = ci.Motor(modo, celda=(8, 17), cache_disco=False, sincronico=True)
+            cuerpo = truco.cuerpo_cartel_final(
+                "GANÓ BETO", truco.FG_RED, "¡Fin del partido!", (21, 30), 30,
+                rival="Beto", yo="Ana", detalle="Beto ganó la mano. +2 pt(s).")
+            lineas, imgs = truco.armar_pantalla(96, 40, "FIN DEL PARTIDO", cuerpo,
+                                                "[Enter]/[Esc] Volver al menú principal", motor=motor)
+            texto = "\n".join(quitar_ansi(l) for l in lineas)
+            self.assertIn("GANÓ BETO", texto)
+            self.assertIn("ANA  21  —  30  BETO", texto)
+            self.assertIn("Partido a 30 puntos", texto)
+            if modo in ("sixel", "kitty"):
+                self.assertEqual(len(imgs), 2)
+            else:
+                self.assertEqual(imgs, [])
+
+    def test_salir_al_menu_en_cliente_online(self):
+        sv = srv.ServidorEnHilo(host="127.0.0.1", puerto=0, sala_unica=True, meta=18,
+                                pausa_mano=0.05, rng=random.Random(7))
+        sv.iniciar()
+        self.addCleanup(sv.detener)
+        host_cli = red.ClienteRed("127.0.0.1", sv.puerto, "Ana", crear=True)
+        host_cli.conectar()
+        self.addCleanup(lambda: host_cli.cerrar(chau=False))
+        recibidos_host = []
+
+        def leer_host():
+            fin = time.monotonic() + 5
+            while time.monotonic() < fin and not self.parar.is_set():
+                m = host_cli.recibir(0.05)
+                if m:
+                    recibidos_host.append(m)
+                    if m["t"] == "rival" and m["estado"] == "se_fue":
+                        return
+                    if m["t"] == "estado" and m["vista"]["quien_actua"] == "J":
+                        host_cli.enviar({"t": "accion", "seq": m["vista"]["seq"],
+                                         "a": m["vista"]["acciones"][0]})
+
+        hilo = threading.Thread(target=leer_host, daemon=True)
+        hilo.start()
+        voces = mock.MagicMock(activa=True, disponible=True)
+        efectos = mock.MagicMock(activos=True, deshabilitados=False)
+
+        def elegir_cliente(pie):
+            if "Sí, volver al menú" in pie:
+                return "S"
+            return "Q"
+
+        t = TerminalBot(elegir_cliente)
+        aviso = truco.unirse(t, truco.Pantalla(t), {}, args_red(nombre="Beto"),
+                             destino=f"127.0.0.1:{sv.puerto}", voces=voces, efectos=efectos)
+        hilo.join(3)
+        self.assertEqual(aviso, "Saliste de la partida.")
+        self.assertGreaterEqual(voces.callar.call_count, 1)
+        self.assertGreaterEqual(efectos.callar.call_count, 1)
+        self.assertTrue(any(m.get("t") == "rival" and m.get("estado") == "se_fue"
+                            for m in recibidos_host))
+
+    def test_servidor_cli_acepta_meta_18(self):
+        con_args = {}
+
+        async def fake_servir(args):
+            con_args["meta"] = args.meta
+
+        with mock.patch.object(srv, "_servir", fake_servir):
+            rc = srv.main(["--a", "18"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(con_args["meta"], 18)
+
+    def test_partida_red_falta_cuatro_actualiza_pantalla_y_cartel_final(self):
+        class RngFijo:
+            def __init__(self, cj, cc):
+                self.cj, self.cc = list(cj), list(cc)
+
+            def choice(self, seq):
+                return "J"
+
+            def shuffle(self, mazo):
+                elegidas = self.cj + self.cc
+                resto = [c for c in mazo if c not in elegidas]
+                mazo[:] = resto + list(reversed(self.cc)) + list(reversed(self.cj))
+
+        cj = [truco.Carta(5, "Copas"), truco.Carta(3, "Espadas"), truco.Carta(4, "Oros")]
+        cc = [truco.Carta(12, "Bastos"), truco.Carta(6, "Copas"), truco.Carta(7, "Espadas")]
+        sv = srv.ServidorEnHilo(host="127.0.0.1", puerto=0, sala_unica=True, meta=18,
+                                pausa_mano=0.05, rng=RngFijo(cj, cc))
+        sv.iniciar()
+        self.addCleanup(sv.detener)
+
+        host_cli = red.ClienteRed("127.0.0.1", sv.puerto, "Ana", crear=True)
+        host_cli.conectar()
+        self.addCleanup(lambda: host_cli.cerrar(chau=False))
+
+        # Cliente Beto se conecta y juega con PartidaRed sobre TerminalBot
+        t = TerminalBot()
+        cli_beto = red.ClienteRed("127.0.0.1", sv.puerto, "Beto", al_llegar=t.despertar)
+        cli_beto.conectar()
+        self.addCleanup(lambda: cli_beto.cerrar(chau=False))
+
+        # Fijamos Ana=16, Beto=10 para que la falta de Beto termine la partida (16->18)
+        def fijar():
+            sala = next(iter(sv.servidor.salas.values()))
+            sala.mesa.partida.puntos["J"] = 16
+            sala.mesa.partida.puntos["C"] = 10
+
+        # Esperar sala lista en host y fijar puntos antes de empezar jugadas
+        fin = time.monotonic() + 3
+        estado_host = None
+        while time.monotonic() < fin:
+            m = host_cli.recibir(0.05)
+            if m and m["t"] == "estado":
+                estado_host = m
+                break
+        self.assertIsNotNone(estado_host)
+        sv.llamar(fijar)
+
+        # Hilo del host (Ana): juega sus cartas en orden (5C, 3E, 4O)
+        def correr_host():
+            m = estado_host
+            while True:
+                if m and m["t"] == "estado":
+                    v = m["vista"]
+                    if v["partida_terminada"]:
+                        return
+                    if v["quien_actua"] == "J":
+                        host_cli.enviar({"t": "accion", "seq": v["seq"], "a": "jugar:0"})
+                m = host_cli.recibir(0.5)
+                if m is None:
+                    return
+
+        hilo = threading.Thread(target=correr_host, daemon=True)
+        hilo.start()
+
+        # Beto juega R1 (1), R2 (1), y en R3 ante el 4O canta Truco (T) -> falta y fin de partida
+        acciones_beto = ["1", "1", "T", "\n"]
+
+        def elegir_beto(pie):
+            if "Volver al menú principal" in pie:
+                return "\n"
+            return acciones_beto.pop(0)
+
+        t.elegir = elegir_beto
+        motivo, puntos = truco.PartidaRed(t, cli_beto, "Ana", pausa_ronda=0.01,
+                                          yo="Beto", meta=18).jugar()
+        hilo.join(3)
+        self.assertEqual(motivo, "fin")
+        self.assertEqual(puntos, (10, 18))
+        mensajes = [" ".join(" ".join(f[-3:-1]).split()) for f in t.frames]
+        self.assertTrue(any(
+            "¡Falta! No se puede cantar Truco al 4 en la última sin otro 4 o el 1 de Espadas. "
+            "Truco anulado: +2 pts para Ana." in m for m in mensajes))
+        self.assertIn("GANÓ ANA", t.texto())
+
+    def test_partida_red_falta_cuatro_continua_mano_y_actualiza_ambas_pantallas(self):
+        class RngFijo:
+            def __init__(self, cj, cc):
+                self.cj, self.cc = list(cj), list(cc)
+
+            def choice(self, seq):
+                return "J"
+
+            def shuffle(self, mazo):
+                elegidas = self.cj + self.cc
+                resto = [c for c in mazo if c not in elegidas]
+                mazo[:] = resto + list(reversed(self.cc)) + list(reversed(self.cj))
+
+        cj = [truco.Carta(5, "Copas"), truco.Carta(3, "Espadas"), truco.Carta(4, "Oros")]
+        cc = [truco.Carta(12, "Bastos"), truco.Carta(6, "Copas"), truco.Carta(7, "Espadas")]
+        sv = srv.ServidorEnHilo(host="127.0.0.1", puerto=0, sala_unica=True, meta=18,
+                                pausa_mano=0.05, rng=RngFijo(cj, cc))
+        sv.iniciar()
+        self.addCleanup(sv.detener)
+
+        t_ana = TerminalBot()
+        t_beto = TerminalBot()
+        cli_ana = red.ClienteRed("127.0.0.1", sv.puerto, "Ana", crear=True, al_llegar=t_ana.despertar)
+        cli_ana.conectar()
+        self.addCleanup(lambda: cli_ana.cerrar(chau=False))
+        cli_beto = red.ClienteRed("127.0.0.1", sv.puerto, "Beto", al_llegar=t_beto.despertar)
+        cli_beto.conectar()
+        self.addCleanup(lambda: cli_beto.cerrar(chau=False))
+
+        # Ana tira 5C (1), 3E (1), 4O (1) y luego en la 2ª mano se va al menú para cortar limpio
+        pasos_ana = ["1", "1", "1", "Q", "S"]
+        pasos_beto = ["1", "1", "T", "1"]
+
+        def elegir_ana(pie):
+            if "Sí, volver al menú" in pie:
+                return "S"
+            if "Volver al menú principal" in pie:
+                return "\n"
+            return pasos_ana.pop(0) if pasos_ana else "Q"
+
+        def elegir_beto(pie):
+            if "Volver al menú principal" in pie:
+                return "\n"
+            return pasos_beto.pop(0) if pasos_beto else "1"
+
+        t_ana.elegir = elegir_ana
+        t_beto.elegir = elegir_beto
+
+        res_ana = {}
+
+        def correr_ana():
+            res_ana["r"] = truco.PartidaRed(t_ana, cli_ana, "Beto", pausa_ronda=0.01,
+                                            yo="Ana", meta=18).jugar()
+
+        hilo = threading.Thread(target=correr_ana, daemon=True)
+        hilo.start()
+        motivo_b, puntos_b = truco.PartidaRed(t_beto, cli_beto, "Ana", pausa_ronda=0.01,
+                                              yo="Beto", meta=18).jugar()
+        hilo.join(5)
+
+        self.assertEqual(motivo_b, "se_fue")
+        self.assertEqual(puntos_b, (1, 2))
+        self.assertEqual(res_ana["r"], ("abandono", (2, 1)))
+
+        msgs_ana = [" ".join(" ".join(f[-3:-1]).split()) for f in t_ana.frames]
+        msgs_beto = [" ".join(" ".join(f[-3:-1]).split()) for f in t_beto.frames]
+        esperado_ana = ("¡Falta! No se puede cantar Truco al 4 en la última sin otro 4 o el 1 de Espadas. "
+                        "Truco anulado: +2 pts para Vos.")
+        esperado_beto = ("¡Falta! No se puede cantar Truco al 4 en la última sin otro 4 o el 1 de Espadas. "
+                         "Truco anulado: +2 pts para Ana.")
+        self.assertTrue(any(esperado_ana in m for m in msgs_ana))
+        idx_b = next(i for i, m in enumerate(msgs_beto) if esperado_beto in m)
+        self.assertIn("ANA: 2/18", t_beto.frames[idx_b][0])
+        self.assertNotIn("[T] Truco", t_beto.frames[idx_b][-1])
 
 
 if __name__ == "__main__":

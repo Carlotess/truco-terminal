@@ -445,6 +445,53 @@ class TestMenuServidor(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(self.s.servidor.salas, {})
 
+    def test_regla_cuatro_en_servidor_dedicado(self):
+        """La regla del 4 funciona en sala por código (protocolo v2) y manda meta en sala lista."""
+        class RngFijo:
+            def __init__(self, cj, cc):
+                self.cj, self.cc = list(cj), list(cc)
+
+            def choice(self, seq):
+                return "J"
+
+            def shuffle(self, mazo):
+                elegidas = self.cj + self.cc
+                resto = [c for c in mazo if c not in elegidas]
+                mazo[:] = resto + list(reversed(self.cc)) + list(reversed(self.cj))
+
+        cj = [truco.Carta(5, "Copas"), truco.Carta(3, "Espadas"), truco.Carta(4, "Oros")]
+        cc = [truco.Carta(12, "Bastos"), truco.Carta(6, "Copas"), truco.Carta(7, "Espadas")]
+        sv = dedicado(meta=18, rng=RngFijo(cj, cc))
+        self.addCleanup(sv.detener)
+        ana = red.ClienteRed("127.0.0.1", sv.puerto, "Ana", crear=True, **RAPIDO)
+        self.addCleanup(lambda: ana.cerrar(chau=False))
+        cod = ana.conectar()["sala"]
+        beto = red.ClienteRed("127.0.0.1", sv.puerto, "Beto", sala=cod, **RAPIDO)
+        self.addCleanup(lambda: beto.cerrar(chau=False))
+        beto.conectar()
+
+        def elegir(v, cantado):
+            if ("truco" not in cantado and len(v["bazas"]) == 3
+                    and "C" in v["bazas"][2] and "truco" in v["acciones"]):
+                cantado.add("truco")
+                return "truco"
+            return "jugar:0"
+
+        r = jugar_hasta({"A": ana, "B": beto}, elegir, mano_terminada)
+        self.assertIn({"t": "sala", "estado": "lista", "rival": "Beto", "meta": 18}, r["A"])
+        self.assertIn({"t": "sala", "estado": "lista", "rival": "Ana", "meta": 18}, r["B"])
+        eventos_a = [e for m in r["A"] if m["t"] == "estado" for e in m["eventos"]]
+        eventos_b = [e for m in r["B"] if m["t"] == "estado" for e in m["eventos"]]
+        falta_a = [e for e in eventos_a if e["tipo"] == "truco_al_cuatro"]
+        falta_b = [e for e in eventos_b if e["tipo"] == "truco_al_cuatro"]
+        self.assertEqual(len(falta_a), 1)
+        self.assertEqual(falta_a[0]["datos"], {"ganador": "J", "puntos": 2})
+        self.assertEqual(len(falta_b), 1)
+        self.assertEqual(falta_b[0]["datos"], {"ganador": "C", "puntos": 2})
+        final_a = [m for m in r["A"] if m["t"] == "estado"][-1]["vista"]
+        self.assertEqual(final_a["meta"], 18)
+        self.assertEqual(final_a["puntos"], {"J": 2, "C": 1})
+
 
 if __name__ == "__main__":
     unittest.main()
