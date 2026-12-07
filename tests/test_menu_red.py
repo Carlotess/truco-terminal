@@ -327,16 +327,18 @@ class TestConfigYMenu(unittest.TestCase):
         cfg = {"nombre": "Ana"}
         t = TerminalBot(teclas=[truco.ABAJO, truco.ABAJO, "\n"])
         self.assertEqual(truco.menu_inicial(truco.Pantalla(t), cfg), "unirse")
-        t = TerminalBot(teclas=[truco.ARRIBA, "\n"])           # da la vuelta y saltea la 4
-        self.assertEqual(truco.menu_inicial(truco.Pantalla(t), cfg), "unirse")
+        t = TerminalBot(teclas=[truco.ARRIBA, "\n"])           # da la vuelta: la 4
+        self.assertEqual(truco.menu_inicial(truco.Pantalla(t), cfg), "servidor")
         t = TerminalBot(teclas=["2"])
         self.assertEqual(truco.menu_inicial(truco.Pantalla(t), cfg), "hostear")
-        t = TerminalBot(teclas=["4", "Q"])
+        t = TerminalBot(teclas=["4"])
+        self.assertEqual(truco.menu_inicial(truco.Pantalla(t), cfg), "servidor")
+        t = TerminalBot(teclas=["Q"])
         self.assertIsNone(truco.menu_inicial(truco.Pantalla(t), cfg))
         texto = t.texto()
         self.assertIn("Buscar un servidor", texto)
-        self.assertIn("próximamente", texto)
-        self.assertIn("Llega con el servidor dedicado", texto)
+        self.assertNotIn("próximamente", texto)
+        self.assertIn("1-4 directo", texto)
         self.assertIn("Jugás como: Ana", texto)
         for frase in ("Jugar contra la CPU", "Hostear una sala", "Unirse a una sala"):
             self.assertIn(frase, texto)

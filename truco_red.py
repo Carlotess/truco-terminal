@@ -4,11 +4,15 @@ el cliente (`ClienteRed`).
 Solo biblioteca estándar y sin pantalla: lo usan el juego (truco.py), el servidor
 (truco_servidor.py) y los tests. Nada de lo que llega por la red se usa sin validar.
 
-Protocolo v1: cada mensaje es un objeto JSON en una línea UTF-8 terminada en "\\n".
+Protocolo v2: cada mensaje es un objeto JSON en una línea UTF-8 terminada en "\\n".
+(v2 suma la consulta a un servidor dedicado y los cierres por vencimiento; un cliente v1
+recibe {"t":"error","codigo":"version"} y su juego ya le dice que actualice.)
 
-    C→S  {"t":"hola","v":1,"nombre":"Ana","crear":true}        crear la sala (quien hostea)
-    C→S  {"t":"hola","v":1,"nombre":"Beto","sala":"K7QM2P"}      unirse (en autohost, sala opcional)
-    S→C  {"t":"bienvenida","v":1,"sala":"K7QM2P","token":"<32 hex>","nombre":"Beto"}
+    C→S  {"t":"hola","v":2,"nombre":"Ana","crear":true}        crear una sala
+    C→S  {"t":"hola","v":2,"nombre":"Beto","sala":"K7QM2P"}      unirse (en autohost, sala opcional)
+    C→S  {"t":"hola","v":2,"consulta":true}                      ¿qué servidor es? (y se cierra)
+    S→C  {"t":"info","v":2,"dedicado":true,"lista":[{"sala":..,"nombre":..}],"lleno":false}
+    S→C  {"t":"bienvenida","v":2,"sala":"K7QM2P","token":"<32 hex>","nombre":"Beto"}
     S→C  {"t":"sala","estado":"esperando"|"lista","rival":"Ana"}
     S→C  {"t":"estado","tipo":"mano"|"accion"|"completo","seq":17,"vista":{...},
           "eventos":[...],"pausa":6}      solo lo que ese jugador puede ver (vista relativa)
@@ -17,6 +21,7 @@ Protocolo v1: cada mensaje es un objeto JSON en una línea UTF-8 terminada en "\
     S→C  {"t":"rival","estado":"desconectado"|"volvio"|"se_fue","espera":120}
     C→S  {"t":"volver","v":1,"sala":"K7QM2P","token":"..."}        reconexión
     S→C  {"t":"error","codigo":"accion_invalida"|"viejo"|"version"|"sala_llena"|...}
+         (con "version" va "esperada": la versión del servidor)
     ambos {"t":"ping"} / {"t":"pong"}
     C→S  {"t":"chau"}                                             me voy: la sala termina
     S→C  {"t":"cerrando"}                                         el servidor se apaga
@@ -24,18 +29,22 @@ Protocolo v1: cada mensaje es un objeto JSON en una línea UTF-8 terminada en "\
 Descubrimiento (UDP, puerto PUERTO_DESCUBRIR): el que busca manda {"t":"buscar","v":1} por
 broadcast y cada sala abierta contesta {"t":"anuncio","v":1,"nombre":..,"puerto":..,"sala":..}.
 """
+import collections
+import ipaddress
 import json
 import queue
 import re
 import select
 import socket
+import ssl
 import threading
 import time
 import unicodedata
 
+import truco_ws as ws
 from truco_motor import CANTOS_ENVIDO, FRASES, JERARQUIA
 
-VERSION = 1
+VERSION = 2
 PUERTO = 4747                   # TCP: la sala
 PUERTO_DESCUBRIR = 4748         # UDP: búsqueda de salas en la red local
 MAX_LINEA_CLIENTE = 1024        # lo más largo que el servidor acepta de un cliente (bytes)
@@ -43,6 +52,7 @@ MAX_LINEA_SERVIDOR = 64 * 1024  # lo más largo que un cliente acepta del servid
 MAX_DATAGRAMA = 512
 MAX_PROFUNDIDAD = 6             # anidamiento máximo de un mensaje JSON
 MAX_NOMBRE = 14                 # caracteres de un nombre de jugador
+MAX_LISTA = 20                  # salas abiertas que manda un servidor al consultarlo
 INTERVALO_PING = 5.0            # el cliente manda ping cada tanto...
 SILENCIO_CLIENTE = 15.0         # ...y si no oye nada en este tiempo, la conexión se cortó
 PLAZO_RECONEXION = 120.0        # cuánto reintenta el cliente (y guarda el asiento el servidor)
@@ -51,6 +61,8 @@ RECHAZO_FATAL = 15.0            # conexión rechazada todo este tiempo: la sala 
 ASIENTOS = ("J", "C")
 ACCIONES = re.compile(r"^(jugar:[0-2]|envido|real_envido|falta_envido|truco|mazo|quiero|no_quiero|subir)$")
 CODIGO_SALA = re.compile(r"^[A-Z0-9]{4,10}$")
+ALFABETO_SALA = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"     # sin 0/O ni 1/I: fácil de dictar
+LARGO_SALA = 6
 TOKEN = re.compile(r"^[0-9a-f]{32}$")
 CODIGO_ERROR = re.compile(r"^[a-z_]{1,32}$")
 _CANTOS = {"envido", "real_envido", "falta_envido", "truco", "retruco", "vale_cuatro",
@@ -72,6 +84,14 @@ class ErrorConexion(Exception):
 # Textos fijos para cada código: nunca se muestra texto que venga de la red.
 TEXTO_ERROR = {
     "version": "El otro juego es de otra versión: actualicen los dos (git pull).",
+    "version_vieja": "Tu juego es más viejo que el del otro lado: actualizalo (git pull).",
+    "version_servidor": "El servidor tiene una versión más vieja del juego: hay que actualizarlo.",
+    "sala_codigo": "No hay ninguna sala abierta con ese código.",
+    "codigo": "El código tiene 6 letras y números (ejemplo: K7Q M2P).",
+    "sala_vencida": "La sala venció: nadie entró a tiempo. Creá otra.",
+    "sala_inactiva": "La sala se cerró por inactividad.",
+    "muchas_salas": "Ya tenés varias salas abiertas en ese servidor; cerralas primero.",
+    "no_dedicado": "Esa dirección es una sala de la red local, no un servidor: usá «Unirse a una sala».",
     "sala_llena": "La sala ya está completa.",
     "sala_inexistente": "Esa sala ya no existe.",
     "sala_ocupada": "Ya hay una sala abierta en ese servidor.",
@@ -81,7 +101,11 @@ TEXTO_ERROR = {
     "muchos_intentos": "Demasiados intentos; esperá un minuto.",
     "rechazada": "No se pudo conectar: nadie atiende en esa dirección y puerto.",
     "sin_respuesta": "No hubo respuesta: revisá la IP, y que el que hostea mire [F] firewall.",
-    "direccion": "La dirección no es válida (ejemplo: 192.168.1.20 o 192.168.1.20:4747).",
+    "direccion": "La dirección no es válida (ejemplo: 192.168.1.20:4747 o algo.trycloudflare.com).",
+    "dns": "No se encontró ese nombre de servidor: revisá la dirección o si cambió la URL del túnel.",
+    "tls": "Error de certificado seguro (TLS): no se pudo verificar la identidad del servidor.",
+    "tunel": "El túnel no responde o cambió de URL: pedile al anfitrión la dirección actual.",
+    "ws": "El servidor rechazó la conexión WebSocket.",
     "protocolo": "El otro lado no habla el protocolo del truco.",
     "cerrada": "La conexión se cerró.",
 }
@@ -125,6 +149,24 @@ def limpiar_texto(texto, maximo):
 
 def limpiar_nombre(nombre):
     return limpiar_texto(nombre, MAX_NOMBRE)
+
+
+def normalizar_codigo(texto):
+    """Lo que escribe el jugador ("k7q m2p", "K7Q-M2P") -> "K7QM2P", o None si no es un
+    código válido. Los códigos no usan 0, O, 1 ni I: si aparecen, se rechaza (mejor un
+    aviso que adivinar)."""
+    if not isinstance(texto, str):
+        return None
+    c = "".join(ch for ch in texto.upper() if ch not in " -_.")
+    if len(c) != LARGO_SALA or any(ch not in ALFABETO_SALA for ch in c):
+        return None
+    return c
+
+
+def mostrar_codigo(codigo):
+    """"K7QM2P" -> "K7Q M2P" (en dos mitades se dicta mejor)."""
+    m = len(codigo) // 2
+    return codigo[:m] + " " + codigo[m:] if len(codigo) >= 6 else codigo
 
 
 # ==========================================
@@ -219,8 +261,10 @@ def validar_cliente(msg):
         _exigir(sala is None or _codigo_sala(sala), "sala")
         crear = msg.get("crear", False)
         _exigir(isinstance(crear, bool), "crear")
+        consulta = msg.get("consulta", False)
+        _exigir(isinstance(consulta, bool), "consulta")
         return {"t": t, "v": msg["v"], "nombre": nombre, "sala": _codigo_sala(sala),
-                "crear": crear}
+                "crear": crear, "consulta": consulta}
     if t == "volver":
         _exigir(_entero(msg.get("v"), 0, 10 ** 6), "version")
         _exigir(_codigo_sala(msg.get("sala")), "sala")
@@ -359,7 +403,21 @@ def validar_servidor(msg):
     if t == "error":
         codigo = msg.get("codigo")
         _exigir(isinstance(codigo, str) and CODIGO_ERROR.match(codigo), "error_codigo")
-        return {"t": t, "codigo": codigo}
+        r = {"t": t, "codigo": codigo}
+        if _entero(msg.get("esperada"), 0, 10 ** 6):
+            r["esperada"] = msg["esperada"]
+        return r
+    if t == "info":
+        _exigir(_entero(msg.get("v"), 0, 10 ** 6), "version")
+        lista = msg.get("lista")
+        _exigir(lista is None or (isinstance(lista, list) and len(lista) <= MAX_LISTA), "lista")
+        salas = []
+        for s in lista or []:
+            _exigir(isinstance(s, dict) and _codigo_sala(s.get("sala")), "lista_sala")
+            salas.append({"sala": _codigo_sala(s["sala"]),
+                          "nombre": limpiar_nombre(s.get("nombre")) or "Sala"})
+        return {"t": t, "v": msg["v"], "dedicado": msg.get("dedicado") is True,
+                "publica": lista is not None, "lista": salas, "lleno": msg.get("lleno") is True}
     if t in ("pong", "ping", "cerrando"):
         return {"t": t}
     raise ErrorProtocolo("tipo")
@@ -368,6 +426,93 @@ def validar_servidor(msg):
 # ==========================================
 # DIRECCIONES Y RED LOCAL
 # ==========================================
+Destino = collections.namedtuple("Destino", ["esquema", "host", "puerto", "ruta"])
+_RUTA_URL = re.compile(r"^/[0-9A-Za-z._~/\-]*$")
+
+
+def _es_ip(texto):
+    try:
+        ipaddress.ip_address(texto.split("%", 1)[0])
+        return True
+    except ValueError:
+        return False
+
+
+def _es_hostname_wss(host):
+    """True si `host` parece un dominio público (con letras y punto, no IP ni localhost/.local)."""
+    if not host or "." not in host or _es_ip(host):
+        return False
+    h = host.lower().rstrip(".")
+    if h == "localhost" or h.endswith((".local", ".localhost")):
+        return False
+    return any("a" <= ch <= "z" for ch in h)
+
+
+def parsear_destino(texto, puerto=PUERTO):
+    """Acepta `wss://...`, `ws://...`, `https://...`, `http://...`, un dominio sin puerto
+    (ej. `algo.trycloudflare.com` -> `wss://`) o `ip[:puerto]` / `host:puerto` (-> `tcp`).
+    Devuelve `Destino(esquema, host, puerto, ruta)` o lanza `ErrorConexion("direccion")`."""
+    if not isinstance(texto, str) or len(texto) > 260:
+        raise ErrorConexion("direccion")
+    if any(ord(c) < 0x20 or ord(c) == 0x7F or 0x80 <= ord(c) <= 0x9F for c in texto):
+        raise ErrorConexion("direccion")
+    limpio = texto.strip(" \t")
+    if not limpio or any(c.isspace() for c in limpio):
+        raise ErrorConexion("direccion")
+    if any(ch in limpio for ch in "@?#"):
+        raise ErrorConexion("direccion")
+
+    if "://" in limpio:
+        esq_raw, resto = limpio.split("://", 1)
+        esq = esq_raw.lower()
+        if esq in ("wss", "https"):
+            esquema, defecto = "wss", 443
+        elif esq in ("ws", "http"):
+            esquema, defecto = "ws", 80
+        else:
+            raise ErrorConexion("direccion")
+        if "/" in resto:
+            autoridad, ruta_parte = resto.split("/", 1)
+            ruta = "/" + ruta_parte
+        else:
+            autoridad, ruta = resto, "/"
+        if not autoridad or len(ruta) > 128 or not _RUTA_URL.match(ruta):
+            raise ErrorConexion("direccion")
+        if autoridad.count(":") > 1 and not autoridad.startswith("["):
+            raise ErrorConexion("direccion")
+        host, p = separar_direccion(autoridad, defecto)
+        return Destino(esquema, host.lower(), p, ruta)
+
+    if "/" in limpio:
+        autoridad, ruta_parte = limpio.split("/", 1)
+        ruta = "/" + ruta_parte
+        if not autoridad or len(ruta) > 128 or not _RUTA_URL.match(ruta):
+            raise ErrorConexion("direccion")
+        if ":" in autoridad:
+            raise ErrorConexion("direccion")
+        host, _ = separar_direccion(autoridad, 443)
+        if not _es_hostname_wss(host):
+            raise ErrorConexion("direccion")
+        return Destino("wss", host.lower(), 443, ruta)
+
+    host, p = separar_direccion(limpio, puerto)
+    tiene_puerto = ("]:" in limpio) if limpio.startswith("[") else (limpio.count(":") == 1)
+    if not tiene_puerto and _es_hostname_wss(host):
+        return Destino("wss", host.lower(), 443, "/")
+    return Destino("tcp", host, p, "")
+
+
+def formatear_destino(dest):
+    """Formato compacto y limpio para mostrar en pantalla y guardar en `ultimo_servidor`."""
+    host = f"[{dest.host}]" if ":" in dest.host else dest.host
+    if dest.esquema == "tcp":
+        return host if dest.puerto == PUERTO else f"{host}:{dest.puerto}"
+    defecto = 443 if dest.esquema == "wss" else 80
+    puerto = "" if dest.puerto == defecto else f":{dest.puerto}"
+    ruta = "" if dest.ruta in ("", "/") else dest.ruta
+    return f"{dest.esquema}://{host}{puerto}{ruta}"
+
+
 def separar_direccion(texto, puerto=PUERTO):
     """"IP", "IP:PUERTO", "nombre:puerto" o "[IPv6]:PUERTO" -> (host, puerto).
     Lanza ErrorConexion("direccion") si no es válida."""
@@ -650,6 +795,42 @@ def ayuda_firewall(puerto=PUERTO, puerto_udp=PUERTO_DESCUBRIR, sistema=None, hay
 # ==========================================
 # CLIENTE
 # ==========================================
+def codigo_version(otra):
+    """Qué decir cuando el otro lado habla otra versión del protocolo."""
+    if otra is None:
+        return "version"
+    return "version_vieja" if otra > VERSION else "version_servidor"
+
+
+def codigo_rechazo(err):
+    """El código de error para mostrar (el de versión dice quién tiene que actualizar)."""
+    if err["codigo"] == "version":
+        return codigo_version(err.get("esperada"))
+    return err["codigo"]
+
+
+def consultar_servidor(host, puerto=PUERTO, espera=5.0, *, esquema="tcp", ruta="/",
+                       ssl_context=None):
+    """Pregunta a un servidor qué es y qué salas abiertas muestra. Devuelve el "info"
+    validado ({"dedicado", "publica", "lista", "lleno"}) o lanza ErrorConexion. Un servidor
+    v1 contesta error de versión (sin pistas: se asume que es más viejo)."""
+    cli = ClienteRed(host, puerto, esquema=esquema, ruta=ruta, ssl_context=ssl_context)
+    sock = cli._abrir(espera)
+    try:
+        _, info = cli._saludo(sock, {"t": "hola", "v": VERSION, "consulta": True}, espera)
+    except ErrorConexion as e:
+        if e.codigo == "version" or e.codigo == "mensaje_invalido":
+            raise ErrorConexion("version_servidor") from None
+        raise
+    try:
+        sock.close()
+    except OSError:
+        pass
+    if info["t"] != "info":
+        raise ErrorConexion("protocolo")
+    return info
+
+
 class _Lector:
     """Lee líneas de un socket con tope de tamaño (sin makefile: anda con timeouts)."""
 
@@ -701,9 +882,15 @@ class ClienteRed:
     def __init__(self, host, puerto=PUERTO, nombre="", sala=None, crear=False, al_llegar=None,
                  plazo_reconexion=PLAZO_RECONEXION, intervalo_ping=INTERVALO_PING,
                  silencio_max=SILENCIO_CLIENTE, rechazo_fatal=RECHAZO_FATAL,
-                 espera_reintento=1.0):
+                 espera_reintento=1.0, esquema="tcp", ruta="/", ssl_context=None):
         self.host = host
         self.puerto = puerto
+        self.esquema = esquema
+        self.es_ws = esquema in ("ws", "wss")
+        self.es_tls = esquema == "wss"
+        self.ruta = ruta or "/"
+        self._ssl_context = ssl_context
+        self._ws_resto = b""
         self.nombre = limpiar_nombre(nombre)
         self.sala = sala
         self.crear = crear
@@ -725,6 +912,12 @@ class ClienteRed:
         self.invalidos = 0
 
     # --- conexión ---
+    def _codificar_envio(self, msg):
+        datos = codificar(msg)
+        if self.es_ws:
+            return ws.frame_texto(datos.rstrip(b"\n"), enmascarar=True)
+        return datos
+
     def _abrir(self, espera):
         try:
             sock = socket.create_connection((self.host, self.puerto), timeout=espera)
@@ -733,41 +926,99 @@ class ClienteRed:
         except socket.timeout:
             raise ErrorConexion("sin_respuesta") from None
         except socket.gaierror:
-            raise ErrorConexion("direccion") from None
+            raise ErrorConexion("dns") from None
         except OSError as e:
             raise ErrorConexion("sin_respuesta", str(e)) from None
         try:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         except OSError:
             pass
+        if self.es_tls:
+            ctx = self._ssl_context or ssl.create_default_context()
+            try:
+                sock.settimeout(espera)
+                sock = ctx.wrap_socket(sock, server_hostname=self.host)
+            except (ssl.SSLCertVerificationError, ssl.SSLError):
+                sock.close()
+                raise ErrorConexion("tls") from None
+            except socket.timeout:
+                sock.close()
+                raise ErrorConexion("sin_respuesta") from None
+            except OSError:
+                sock.close()
+                raise ErrorConexion("cerrada") from None
+        if self.es_ws:
+            try:
+                self._ws_resto = ws.handshake_cliente(
+                    sock, self.host, self.puerto, self.ruta,
+                    tls=self.es_tls, espera=espera)
+            except ws.ErrorHandshake as e:
+                sock.close()
+                if e.status in (404, 502, 503, 530):
+                    raise ErrorConexion("tunel") from None
+                raise ErrorConexion("ws") from None
+            except (TimeoutError, socket.timeout):
+                sock.close()
+                raise ErrorConexion("sin_respuesta") from None
+            except (ConnectionError, OSError):
+                sock.close()
+                raise ErrorConexion("cerrada") from None
         return sock
 
     def _saludo(self, sock, msg, espera):
         """Manda `msg` (hola o volver) y espera la bienvenida. Devuelve (lector, bienvenida)."""
-        lector = _Lector(sock, MAX_LINEA_SERVIDOR)
+        if self.es_ws:
+            resto, self._ws_resto = self._ws_resto, b""
+
+            def al_ping(payload):
+                self._ultimo_rx = time.monotonic()
+                with self._lock:
+                    try:
+                        sock.sendall(ws.frame_pong(payload, enmascarar=True))
+                        self._ultimo_tx = time.monotonic()
+                    except OSError:
+                        pass
+
+            def al_pong(_payload):
+                self._ultimo_rx = time.monotonic()
+
+            def al_close(codigo):
+                with self._lock:
+                    try:
+                        sock.sendall(ws.frame_close(codigo, enmascarar=True))
+                    except OSError:
+                        pass
+
+            lector = ws.LectorWSSync(
+                sock, MAX_LINEA_SERVIDOR, inicial=resto,
+                io_lock=self._lock if self.es_tls else None,
+                on_ping=al_ping, on_pong=al_pong, on_close=al_close,
+            )
+        else:
+            lector = _Lector(sock, MAX_LINEA_SERVIDOR)
         try:
             sock.settimeout(espera)
-            sock.sendall(codificar(msg))
+            sock.sendall(self._codificar_envio(msg))
             fin = time.monotonic() + espera
             while True:
-                resto = fin - time.monotonic()
-                linea = lector.linea(resto) if resto > 0 else None
+                resto_t = fin - time.monotonic()
+                linea = lector.linea(resto_t) if resto_t > 0 else None
                 if linea is None:
                     raise ErrorConexion("sin_respuesta")
                 r = validar_servidor(decodificar(linea, MAX_LINEA_SERVIDOR))
                 if r["t"] == "error":
-                    raise ErrorConexion(r["codigo"])
-                if r["t"] == "bienvenida":
+                    raise ErrorConexion(codigo_rechazo(r))
+                if r["t"] in ("bienvenida", "info"):
                     if r["v"] != VERSION:
-                        raise ErrorConexion("version")
+                        raise ErrorConexion(codigo_version(r["v"]))
                     return lector, r
-        except ErrorProtocolo:
+        except (ErrorProtocolo, ws.ErrorWS):
             sock.close()
             raise ErrorConexion("protocolo") from None
         except ErrorConexion:
             sock.close()
             raise
-        except (OSError, ConnectionError):
+        except (OSError, ConnectionError, ws.CierreWS):
             sock.close()
             raise ErrorConexion("cerrada") from None
 
@@ -807,7 +1058,7 @@ class ClienteRed:
             if sock is None:
                 return False
             try:
-                sock.sendall(codificar(msg))
+                sock.sendall(self._codificar_envio(msg))
                 self._ultimo_tx = time.monotonic()
                 return True
             except OSError:
@@ -822,20 +1073,23 @@ class ClienteRed:
         self._parar.set()
         with self._lock:
             sock, self._sock = self._sock, None
-        if sock is not None:
-            if chau:
+            if sock is not None and chau:
                 # chau, fin de escritura y esperar a que el servidor cierre: si se cerrara con
                 # datos sin leer, el sistema manda un RST que puede llegar antes que el chau
                 # (y el servidor creería que fue un corte y esperaría la reconexión)
                 try:
                     sock.settimeout(1.0)
-                    sock.sendall(codificar({"t": "chau"}))
-                    sock.shutdown(socket.SHUT_WR)
+                    sock.sendall(self._codificar_envio({"t": "chau"}))
+                    if self.es_ws:
+                        sock.sendall(ws.frame_close(1000, enmascarar=True))
+                    if not self.es_tls:
+                        sock.shutdown(socket.SHUT_WR)
                     fin = time.monotonic() + 1.5
                     while time.monotonic() < fin and sock.recv(65536):
                         pass
                 except OSError:
                     pass
+        if sock is not None:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -884,9 +1138,9 @@ class ClienteRed:
                 return None
             try:
                 linea = lector.linea(min(0.5, self.intervalo_ping))
-            except ErrorProtocolo:
+            except (ErrorProtocolo, ws.ErrorWS):
                 return "protocolo"
-            except (OSError, ConnectionError, ValueError):
+            except (OSError, ConnectionError, ValueError, ws.CierreWS):
                 return "cerrando" if cerrando else None
             if linea is None:
                 continue
@@ -924,13 +1178,14 @@ class ClienteRed:
                 lector, _ = self._saludo(
                     sock, {"t": "volver", "v": VERSION, "sala": self.sala, "token": self.token}, 5.0)
             except ErrorConexion as e:
-                if e.codigo in ("token", "sala_inexistente", "version", "protocolo"):
+                if e.codigo in ("token", "sala_inexistente", "version", "version_vieja",
+                                "version_servidor", "protocolo", "tls"):
                     self._poner({"t": "_red", "estado": "perdida", "motivo": e.codigo})
                     return False
-                if e.codigo == "rechazada":
+                if e.codigo in ("rechazada", "tunel"):
                     rechazos_desde = rechazos_desde or time.monotonic()
                     if time.monotonic() - rechazos_desde > self.rechazo_fatal:
-                        self._poner({"t": "_red", "estado": "perdida", "motivo": "rechazada"})
+                        self._poner({"t": "_red", "estado": "perdida", "motivo": e.codigo})
                         return False
                 else:
                     rechazos_desde = None

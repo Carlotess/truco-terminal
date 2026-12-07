@@ -1,0 +1,104 @@
+# Servidor del truco publicado en internet por un túnel de playit.gg.
+# Se levanta a mano con docker compose en /opt/services/truco (stack aislado): ver deploy/PLAYIT.md.
+#
+#   docker compose -f compose.playit.yaml up -d
+#   docker compose -f compose.playit.yaml logs -f playit
+#   docker compose -f compose.playit.yaml stop playit      # cortar el acceso ya
+#
+# - truco no publica ningún puerto en el equipo: solo lo alcanza playit, por truco-interna.
+# - playit sale a internet por playit-salida (172.30.99.0/24). Las reglas DOCKER-USER de
+#   deploy/ le cortan el paso a la LAN y a las redes privadas.
+# - Cada conexión del túnel trae el encabezado PROXY con la IP real del jugador; truco lo
+#   exige a lo que viene de la IP de playit (TRUCO_PROXY_DE) y corta lo que no lo trae.
+# - La clave del agente es un secret leído de un archivo fuera del repo (permisos 600).
+name: truco-playit
+
+services:
+  truco:
+    build: .
+    image: truco-servidor:local
+    container_name: truco-servidor
+    # --lista no va: en internet solo se entra con el código
+    command: ["--host", "0.0.0.0", "--puerto", "4747",
+              "--max-salas", "${TRUCO_MAX_SALAS:-50}",
+              "--espera-sala", "${TRUCO_ESPERA_SALA:-15}",
+              "--log", "${TRUCO_LOG:-INFO}"]
+    environment:
+      TRUCO_PROXY_DE: "172.30.98.10"      # la IP fija de playit en truco-interna
+    networks:
+      truco-interna:
+        ipv4_address: 172.30.98.2
+    # sin "ports": nada se publica en el equipo
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    ulimits:
+      nofile: {soft: 1024, hard: 1024}
+    healthcheck:
+      test: ["CMD", "python3", "truco_servidor.py", "--chequear"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "3"}
+
+  playit:
+    # agente oficial (github.com/playit-cloud/playit-agent), versión fija por digest
+    image: ghcr.io/playit-cloud/playit-agent:0.16@sha256:84856ec88558fe68bbebe3df7bb089c7265e069c80712d53a186c87bb5277676
+    container_name: truco-playit
+    # la clave sale del secret (archivo), nunca de una variable de entorno ni del compose
+    entrypoint: ["playit", "--stdout", "--secret_path", "/run/secrets/playit_secret",
+                 "--platform_docker", "start"]
+    secrets: [playit_secret]
+    depends_on:
+      truco:
+        condition: service_healthy
+    networks:
+      truco-interna:
+        ipv4_address: 172.30.98.10
+      playit-salida: {}
+    # DNS públicos: el resolvedor de la LAN queda del otro lado de las reglas DOCKER-USER
+    dns: [1.1.1.1, 9.9.9.9]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777,noexec,nosuid,nodev
+      - /root/.config:size=1m,mode=0700,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 96m
+    cpus: 0.5
+    pids_limit: 64
+    ulimits:
+      nofile: {soft: 1024, hard: 1024}
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "3"}
+
+secrets:
+  playit_secret:
+    # archivo con permisos 600, fuera del repo (ver deploy/PLAYIT.md)
+    file: ${PLAYIT_SECRET_FILE:-/opt/services/truco/playit.secret}
+
+networks:
+  # solo truco y playit; sin salida a ningún lado
+  truco-interna:
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.30.98.0/24
+  # solo playit: la salida a internet (filtrada por DOCKER-USER)
+  playit-salida:
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: br-truco-playit
+    ipam:
+      config:
+        - subnet: 172.30.99.0/24

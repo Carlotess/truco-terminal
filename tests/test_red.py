@@ -375,7 +375,7 @@ class TestClienteNoConfia(unittest.TestCase):
         malo["eventos"] = [{"tipo": "tengo", "quien": "C", "datos": {"puntos": "\x1b]0;x\x07"},
                             "voz": "../x"}]
         srv = ServidorFalso([
-            red.codificar({"t": "bienvenida", "v": 1, "sala": "ABCD23", "token": "b" * 32,
+            red.codificar({"t": "bienvenida", "v": red.VERSION, "sala": "ABCD23", "token": "b" * 32,
                            "nombre": "\x1b[2JYo"}),
             red.codificar({"t": "sala", "estado": "lista", "rival": MALICIOSO}),
             red.codificar(malo),

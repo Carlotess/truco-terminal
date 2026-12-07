@@ -1,0 +1,96 @@
+# Servidor del truco publicado en internet por Cloudflare Quick Tunnel (wss:// con TLS).
+# Se levanta a mano con docker compose en /opt/services/truco (stack aislado): ver deploy/CLOUDFLARE.md.
+#
+#   docker compose -f compose.cloudflare.yaml up -d --build
+#   docker compose -f compose.cloudflare.yaml logs cloudflared 2>&1 | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -n 1
+#   docker compose -f compose.cloudflare.yaml stop cloudflared      # cortar el acceso ya
+#
+# - truco no publica ningún puerto en el equipo: solo lo alcanza cloudflared, por truco-interna.
+# - cloudflared sale a internet por cloudflared-salida (172.30.99.0/24). Las reglas DOCKER-USER
+#   de deploy/ le cortan el paso a la LAN y a las redes privadas.
+# - Cada conexión que entra por Cloudflare trae WebSocket + cabecera CF-Connecting-IP con la
+#   IP real del jugador; truco lo exige a lo que viene de cloudflared (TRUCO_CF_DE).
+# - Quick Tunnel ($0, sin dominio propio): cada reinicio de cloudflared genera una URL nueva.
+name: truco-cloudflare
+
+services:
+  truco:
+    build: .
+    image: truco-servidor:local
+    container_name: truco-servidor
+    # --lista no va: en internet solo se entra con el código
+    command: ["--host", "0.0.0.0", "--puerto", "4747",
+              "--max-salas", "${TRUCO_MAX_SALAS:-50}",
+              "--espera-sala", "${TRUCO_ESPERA_SALA:-15}",
+              "--log", "${TRUCO_LOG:-INFO}"]
+    environment:
+      TRUCO_CF_DE: "172.30.98.10"         # la IP fija de cloudflared en truco-interna
+    networks:
+      truco-interna:
+        ipv4_address: 172.30.98.2
+    # sin "ports": nada se publica en el equipo
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    ulimits:
+      nofile: {soft: 1024, hard: 1024}
+    healthcheck:
+      test: ["CMD", "python3", "truco_servidor.py", "--chequear"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "3"}
+
+  cloudflared:
+    # imagen oficial distroless (usuario 65532:65532, sin shell), versión fija por digest
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    container_name: truco-cloudflared
+    # Quick Tunnel sobre HTTP/2 (solo TCP 443 saliente, más predecible detrás de firewalls/NAT)
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", "http://truco:4747"]
+    depends_on:
+      truco:
+        condition: service_healthy
+    networks:
+      truco-interna:
+        ipv4_address: 172.30.98.10
+      cloudflared-salida: {}
+    # DNS públicos: el resolvedor de la LAN queda del otro lado de las reglas DOCKER-USER
+    dns: [1.1.1.1, 9.9.9.9]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    ulimits:
+      nofile: {soft: 1024, hard: 1024}
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "3"}
+
+networks:
+  # solo truco y cloudflared; sin salida a ningún lado
+  truco-interna:
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.30.98.0/24
+  # solo cloudflared: la salida a internet (filtrada por DOCKER-USER)
+  cloudflared-salida:
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: br-truco-cf
+    ipam:
+      config:
+        - subnet: 172.30.99.0/24

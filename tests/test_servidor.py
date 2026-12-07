@@ -219,8 +219,8 @@ class TestSala(unittest.TestCase):
         b = self.cliente("Beto")
         r = jugar_hasta({"A": a, "B": b}, elegir_con_cantos, mano_terminada)
         self.assertEqual(r["A"][0], {"t": "sala", "estado": "esperando", "rival": ""})
-        self.assertIn({"t": "sala", "estado": "lista", "rival": "Beto"}, r["A"])
-        self.assertIn({"t": "sala", "estado": "lista", "rival": "Ana"}, r["B"])
+        self.assertIn({"t": "sala", "estado": "lista", "rival": "Beto", "meta": 15}, r["A"])
+        self.assertIn({"t": "sala", "estado": "lista", "rival": "Ana", "meta": 15}, r["B"])
         eventos = [e for m in r["A"] if m["t"] == "estado" for e in m["eventos"]]
         tipos = [e["tipo"] for e in eventos]
         cantos = [e["datos"]["canto"] for e in eventos if e["tipo"] == "canto"]
@@ -505,14 +505,16 @@ class TestAbusos(unittest.TestCase):
         def otra_version():
             c, _ = ls.accept()
             c.recv(1024)
-            c.sendall(b'{"t":"error","codigo":"version","esperada":2}\n')
+            c.sendall(red.codificar({"t": "error", "codigo": "version",
+                                     "esperada": red.VERSION + 1}))
             c.close()
         threading.Thread(target=otra_version, daemon=True).start()
         with self.assertRaises(red.ErrorConexion) as e:
             red.ClienteRed("127.0.0.1", ls.getsockname()[1], "Ana", crear=True).conectar()
         ls.close()
-        self.assertEqual(e.exception.codigo, "version")
-        self.assertIn("versión", red.texto_error("version"))
+        # el otro lado es más nuevo: el que tiene que actualizar es este juego
+        self.assertEqual(e.exception.codigo, "version_vieja")
+        self.assertIn("actualizalo", red.texto_error("version_vieja"))
 
     def test_hay_que_saludar_primero_y_rapido(self):
         c = Crudo(self.puerto)

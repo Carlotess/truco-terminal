@@ -1,0 +1,9 @@
+# El contexto solo necesita los cuatro módulos del servidor
+*
+!truco_motor.py
+!truco_red.py
+!truco_ws.py
+!truco_servidor.py
+# (por si acaso: las claves nunca entran a la imagen)
+*.secret
+.env
