@@ -2,8 +2,9 @@
 
 **In English:** *Truco argentino* (the classic Argentine trick-taking card game), 1 player vs
 CPU, in your terminal. Plain Python 3.8+ with no dependencies, real 1878 Spanish deck
-images (kitty graphics protocol or Sixel, with a block/ASCII fallback) spoken calls
-and recorded (CC0) card sounds.
+images (kitty graphics protocol or Sixel, with a block/ASCII fallback for tmux, SSH and
+plain terminals), 2×3 trick table, spoken calls and recorded (CC0) card sounds. Linux,
+macOS and Windows.
 Game UI and docs are in Spanish. Run it with `python3 truco.py`. MIT licensed.
 
 Truco argentino 1 vs CPU en la terminal, con cartas de la baraja Fournier de 1878, cantos
@@ -14,12 +15,14 @@ hablados, sonido de naipes y anotador de fósforos. Python estándar, sin depend
 ## Requisitos
 
 - Python 3.8 o más nuevo. No hace falta instalar ningún paquete.
-- Una terminal con colores. Para ver las cartas como imagen, ver
-  [Terminales](#terminales).
+- Una terminal con colores. Las cartas se ven como imagen en las terminales con
+  protocolo gráfico y, en cualquier otra, con bloques o texto: ver [Terminales](#terminales).
 - Para el sonido (opcional), algún reproductor: `pw-play`, `paplay`, `aplay`, `ffplay` o
   `mpv` en Linux; `afplay` en macOS; en Windows se usa `winsound`.
 
-Está probado en Linux, en foot y ghostty. En macOS y Windows debería andar, pero no se probó.
+Está probado en Linux, en foot y ghostty, también dentro de tmux. Windows tiene soporte
+propio (secuencias VT, UTF-8, teclado, cambio de tamaño y audio con `winsound`) y tests que
+corren en Windows; en macOS debería andar, pero no se probó.
 
 ## Cómo jugar
 
@@ -42,6 +45,9 @@ Gana el primero que llega a 30 puntos (15 malas y 15 buenas). Para una partida c
 | `F` | Falta envido |
 | `T` | Truco, retruco o vale cuatro en tu turno; ante un canto, quiero retruco / quiero vale cuatro |
 | `S` / `N` | Quiero / no quiero |
+| `M` | Irse al mazo |
+| `V` | Sonido: todo → solo efectos → nada |
+| `Ctrl+C` | Salir |
 
 Abajo solo aparecen los cantos que se pueden hacer en ese momento. Cuando te cantan
 envido, real o falta, podés querer, no querer o subir con lo que siga en la cadena.
@@ -49,23 +55,22 @@ envido, real o falta, podés querer, no querer o subir con lo que siga en la cad
 En [docs/video_cantos.mp4](docs/video_cantos.mp4) (20 s, con sonido) hay una mano con real
 envido, falta envido, truco, quiero retruco y quiero vale cuatro
 (`python3 truco.py --semilla 266 --puntos 12,16`, teclas `2` `F` `T` `N`).
-| `M` | Irse al mazo |
-| `V` | Sonido: todo → solo efectos → nada |
-| `C` | Cambiar el modo de las cartas |
-| `Ctrl+C` | Salir |
+
+El modo de las cartas se elige al arrancar (`--cartas`); ya no hay tecla para cambiarlo
+en la partida.
 
 ### Opciones
 
 | Opción | Efecto |
 |---|---|
-| `--cartas auto\|kitty\|sixel\|bloques\|ascii` | Cómo dibujar las cartas (por defecto `auto`) |
+| `--cartas auto\|kitty\|sixel\|bloques\|ascii` | Cómo dibujar las cartas (por defecto `auto`, ver [Terminales](#terminales)) |
 | `--a 30\|15` | A cuántos puntos es la partida (por defecto 30) |
 | `--sin-voz` | Sin cantos hablados (las cartas siguen sonando) |
 | `--sin-efectos` | Sin sonido de cartas |
 | `--desliz MODO` | Sonido de las cartas: `combinado` (por defecto), `alterna`, `real1`, `real2`, `real3` o `B` |
 | `--probar-voces [cantos\|todas]` | Reproduce los cantos y los efectos uno por uno y sale |
-| `--reproductor <nombre>` | Forzar un reproductor de audio |
-| `--salida-tty` | Dibujar en `/dev/tty` |
+| `--reproductor <nombre>` | Forzar un reproductor de audio (en Windows también `winsound`) |
+| `--salida-tty` | Dibujar en `/dev/tty` (no aplica en Windows) |
 | `--semilla N` | Mazo reproducible: la misma semilla reparte lo mismo |
 
 ## Sonido
@@ -106,10 +111,9 @@ sumados quedan en celeste hasta la próxima tecla, y el número sigue al lado de
 
 Según el tamaño de la ventana va:
 
-- al costado del paño, con las cartas en imagen (desde 84 columnas ya entra); en los modos
-  kitty y Sixel los fósforos son imágenes y en bloques, líneas Unicode;
-- a la derecha del tablero de texto, si la terminal tiene 103 columnas o más;
-- en una versión compacta bajo la barra de título, si no hay lugar al costado;
+- al costado del paño; en kitty y Sixel los fósforos son imágenes y en bloques y ASCII,
+  líneas Unicode;
+- en una versión compacta bajo la barra de título, si la ventana es angosta;
 - en una ventana muy baja, solo los números de la barra de título.
 
 ## Terminales
@@ -120,17 +124,27 @@ tenga: kitty > Sixel > bloques.
 | Modo | Terminales | Cómo se ve |
 |---|---|---|
 | `kitty` | kitty, ghostty (probado), WezTerm y otras con el protocolo gráfico de kitty | Imagen real |
-| `sixel` | foot (probado), mlterm y otras que anuncien Sixel | Imagen, 64 colores |
-| `bloques` | Cualquiera con color verdadero | La imagen aproximada con cuartos de bloque |
-| `ascii` | Cualquiera | Cartas dibujadas con texto |
+| `sixel` | foot (probado), Windows Terminal 1.22+, mlterm y otras que anuncien Sixel | Imagen, 64 colores |
+| `bloques` | Cualquiera con color verdadero: GNOME Terminal/Ptyxis, Konsole, tmux, screen, SSH, Windows Terminal sin Sixel | La imagen aproximada con cuartos de bloque |
+| `ascii` | Cualquiera, también la consola de texto (`TERM=linux`) | Cartas dibujadas con caracteres |
 
-Dentro de tmux, screen o por SSH no se intentan imágenes: se usan bloques. Las cartas se
-achican según el tamaño de la ventana y, si no entran, se usa un tablero de texto compacto.
-La carta que ganó la ronda lleva marco dorado y la etiqueta "▲ GANA".
+Se usan bloques sin preguntarle nada a la terminal dentro de tmux, screen o por SSH, y
+también cuando la terminal no contesta a la consulta de imágenes o contesta que no tiene
+ninguna. Con `TERM=linux` o `dumb` se usa ASCII. Si en tu terminal las imágenes no se
+ven, forzá otro modo: `python3 truco.py --cartas bloques`.
 
-| foot (Sixel) | Texto |
+En Windows, si la consola no acepta secuencias VT de entrada no se pregunta nada y se usa
+Sixel (pensado para Windows Terminal); si las imágenes no aparecen, `--cartas bloques`.
+
+La mesa es la misma en todos los modos: las 6 cartas de la mano en una grilla de 2 filas ×
+3 columnas (CPU arriba, VOS abajo; una columna por ronda), con el ganador de cada ronda
+entre las dos filas. Las cartas se escalan al tamaño de la ventana; en ASCII, si son
+grandes llevan el dibujo completo y, si no, los pips o el nombre de la figura. Las bravas
+llevan marco dorado.
+
+| foot (Sixel) | ASCII (`--cartas ascii`) |
 |---|---|
-| ![Reparto en foot con Sixel](docs/juego_foot_reparto.png) | ![Tablero de texto](docs/preview_tablero.png) |
+| ![Reparto en foot con Sixel](docs/juego_foot_reparto.png) | ![Mesa 2×3 con cartas dibujadas con caracteres](docs/preview_tablero.png) |
 
 Si algo captura la salida estándar (un pipe o un hook del shell) pero la entrada sigue
 siendo la terminal, el juego se dibuja en `/dev/tty`. `--salida-tty` o `TRUCO_SALIDA_TTY=1`
@@ -194,7 +208,7 @@ mira el marcador (la canta si ganarla le da el partido o si el rival está por g
 |---|---|
 | `truco.py` | Juego: reglas (`ManoTruco`), CPU, tablero, teclado, voces y efectos |
 | `anotador.py` | Anotador de fósforos: panel lateral y versión compacta |
-| `cartas_imagen.py` | Cartas y fósforos como imagen: kitty, Sixel y bloques |
+| `cartas_imagen.py` | Cartas y fósforos como imagen (kitty y Sixel), bloques y detección de la terminal |
 | `tests/` | Tests con `unittest` |
 | `tools/` | Generación de cartas, voces y efectos, y robot de capturas |
 

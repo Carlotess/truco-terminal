@@ -143,7 +143,8 @@ class TestImagenPalitos(unittest.TestCase):
         self.assertNotIn("a=t", dos)
         m.kitty_olvidar()
         self.assertIn("a=t,f=32", m.palitos((1,) * 5, 7, 3))
-        self.assertIsNone(motor("bloques").palitos((1,) * 5, 7, 3))
+        for modo in ("bloques", "ascii"):                    # respaldo: líneas Unicode
+            self.assertIsNone(motor(modo).palitos((1,) * 5, 7, 3))
 
 
 def con_puntos(j=7, c=18, meta=30):
@@ -163,45 +164,44 @@ class TestTableroConAnotador(unittest.TestCase):
         self.assertIn("VOS: 7/30", texto)
 
     def test_panel_al_costado_sin_achicar_las_cartas(self):
-        for celda in ((7, 16), (7, 17), (8, 17)):
-            for alto in (35, 41, 45):
-                m = motor("bloques", celda=celda)
-                medidas, lugar = truco.disposicion_img(m, 84, alto, 30)
+        for celda in ((7, 16), (7, 17), (8, 17), (10, 20)):
+            for alto in (30, 35, 41, 45):
+                m = motor("sixel", celda=celda)
+                medidas, lugar = truco.disposicion_tablero(m, 96, alto, 30)
                 self.assertEqual(lugar, "panel", (celda, alto))
-                sin = truco.medidas_img(m, 84, alto)
+                sin = truco.medidas_tablero(m, 96, alto)
                 self.assertGreaterEqual(medidas[0], sin[0] - 1, (celda, alto))
-                lineas = truco.armar_tablero_img(con_puntos(), "", 84, alto, m)[0]
-                self.assertTablero(lineas, 84, alto)
+                lineas = truco.armar_tablero(con_puntos(), "", 96, alto, m)[0]
+                self.assertTablero(lineas, 96, alto)
 
     def test_las_imagenes_no_se_pisan(self):
         for modo in ("sixel", "kitty"):
             st = con_puntos(30, 30)
-            lineas, imagenes, (W, R, _, _) = truco.armar_tablero_img(
-                st, "", 84, 45, motor(modo, celda=(7, 17)))
-            self.assertEqual(len(imagenes), 6 + 12)             # cartas + cuadrados
-            col = truco._col_panel(84)
+            lineas, imagenes, (W, R) = truco.armar_tablero(
+                st, "", 96, 40, motor(modo, celda=(7, 17)))
+            self.assertEqual(len(imagenes), 4 + 12)             # 4 cartas + 12 cuadrados
+            col = truco._col_panel(96)
             cartas = [(f, c) for f, c, _ in imagenes if c < col]
-            self.assertEqual(len(cartas), 6)
-            self.assertTrue(all(c + W <= col for _, c in cartas))
+            self.assertEqual(len(cartas), 4)
+            self.assertTrue(all(c + W < col for _, c in cartas))
 
     def test_angosto_usa_la_tira_bajo_el_titulo(self):
         m = motor("sixel", celda=(7, 17))
-        self.assertEqual(truco.disposicion_img(m, 66, 45, 30)[1], "tira")
-        lineas, imagenes, _ = truco.armar_tablero_img(con_puntos(), "", 66, 45, m)
+        self.assertEqual(truco.disposicion_tablero(m, 66, 45, 30)[1], "tira")
+        lineas, imagenes, _ = truco.armar_tablero(con_puntos(), "", 66, 45, m)
         self.assertLessEqual(len(lineas), 45)
         self.assertIn("MALAS", quitar_ansi(lineas[1]))
         self.assertTrue(all(f >= 5 for f, _, _ in imagenes))     # las cartas bajan con la tira
         self.assertTrue(all(ancho_visible(l) == 66 for l in lineas))
 
-    def test_tablero_de_texto(self):
-        self.assertTablero(truco.armar_tablero(con_puntos(), "", 84, 45), 84, 45)      # tira
-        lineas = truco.armar_tablero(con_puntos(), "", 120, 45)                        # al costado
-        self.assertTablero(lineas, 84 + truco.ANCHO_LATERAL, 45)
-        self.assertNotIn("MALAS", quitar_ansi(lineas[1]) + quitar_ansi(lineas[2])[:80])
-        # muy bajo: el tablero sigue entrando, solo con los números
-        bajo = truco.armar_tablero(con_puntos(), "", 84, truco.ALTO_MINIMO[1])
+    def test_tablero_sin_motor_headless(self):
+        lineas, imgs, _ = truco.armar_tablero(con_puntos(), "", 96, 40)
+        self.assertTablero(lineas, 96, 40)
+        self.assertEqual(imgs, [])
+        # muy bajo: el tablero sigue entrando, solo con los números en la cabecera
+        bajo = truco.armar_tablero(con_puntos(), "", 96, truco.ALTO_MINIMO[1])
         self.assertIsNotNone(bajo)
-        self.assertIn("VOS: 7/30", quitar_ansi(bajo[0]))
+        self.assertIn("VOS: 7/30", quitar_ansi(bajo[0][0]))
 
     def test_resaltado_hasta_la_proxima_tecla(self):
         t = TerminalFalsa()

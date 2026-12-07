@@ -29,24 +29,8 @@ def frame_ejemplo():
     t._vista(st, p, m)
     st.mensaje = t._mensaje(m.eventos[desde - 1:])
     pie, _ = t.opciones_jugador(m)
-    return t.armar_tablero(st, pie + "   [V] voz sí", t.ANCHO_MAX, 45)
-
-
-def tira_40():
-    lineas = []
-    for palo in t.PALOS:
-        titulo = f"{t.BG_HEADER}{t.FG_GOLD}{t.BOLD}{t.rellenar(' ' + palo.upper(), 89)}{t.RESET}"
-        lineas.append(titulo)
-        cartas = [t.Carta(n, palo) for n in t.NUMEROS]
-        for grupo in (cartas[:5], cartas[5:]):
-            render = [t.render_carta(c) for c in grupo]
-            for l in t.combinar_cartas_horizontal(render, " "):
-                lineas.append(f"{t.BG_FELT}{l.replace(t.RESET, t.RESET + t.BG_FELT)}{t.RESET}")
-    lineas.append(f"{t.BG_HEADER}{t.FG_GOLD}{t.BOLD}{t.rellenar(' DORSO Y RANURA VACIA', 89)}{t.RESET}")
-    extra = [t.render_carta(None, oculta=True), t.render_carta(None, vacia=True)]
-    for l in t.combinar_cartas_horizontal(extra, " "):
-        lineas.append(f"{t.BG_FELT}{t.rellenar(l.replace(t.RESET, t.RESET + t.BG_FELT), 89)}{t.RESET}")
-    return lineas
+    frame, _, _ = t.armar_tablero(st, pie + "   [V] sonido todo", t.ANCHO_MAX, 40)
+    return frame
 
 
 # ---------- PNG con PIL ----------
@@ -119,16 +103,14 @@ def a_png(lineas, ruta):
 
 def main():
     frame = frame_ejemplo()
-    tira = tira_40()
-    todo = (["=== TABLERO (84x%d) ===" % len(frame)] + frame + ["", "=== LAS 40 CARTAS ==="] + tira)
+    todo = ["=== TABLERO (%dx%d) ===" % (t.ANCHO_MAX, len(frame))] + frame
     with open(os.path.join(AQUI, "preview.ansi"), "w", encoding="utf-8") as f:
         f.write("\n".join(todo) + "\n")
     with open(os.path.join(AQUI, "preview.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(t.quitar_ansi(l).rstrip() for l in todo) + "\n")
     try:
         ok1 = a_png(frame, os.path.join(AQUI, "preview_tablero.png"))
-        ok2 = a_png(tira, os.path.join(AQUI, "preview_cartas.png"))
-        print("PNG:", "ok" if ok1 and ok2 else "sin fuente monoespaciada")
+        print("PNG:", "ok" if ok1 else "sin fuente monoespaciada")
     except ImportError:
         print("PNG: PIL no disponible (solo texto)")
     print("Listo:", os.path.join(AQUI, "preview.ansi"))
