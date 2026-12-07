@@ -390,7 +390,7 @@ class Servidor:
         if self.sala_unica and esperando:
             s = esperando[0]
             self.anuncio = {"nombre": s.nombre("J"), "puerto": self.puerto, "sala": s.codigo,
-                            "ip": self.ip_principal}
+                            "ip": self.ip_principal, "meta": s.meta}
         else:
             self.anuncio = None
 
@@ -647,8 +647,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Servidor del truco en red (sin pantalla).")
     ap.add_argument("--host", default="0.0.0.0", help="dirección donde escuchar (por defecto todas)")
     ap.add_argument("--puerto", type=int, default=red.PUERTO, help=f"puerto TCP (por defecto {red.PUERTO})")
-    ap.add_argument("--a", dest="meta", type=int, choices=[15, 30], default=META,
-                    help="a cuántos puntos son los partidos")
+    ap.add_argument("--a", dest="meta", type=int, choices=[15, 18, 30], default=META,
+                    help="a cuántos puntos son los partidos (15, 18 o 30; por defecto 30)")
     ap.add_argument("--sala-unica", action="store_true",
                     help="una sola sala, sin código (como al hostear desde el juego)")
     ap.add_argument("--anunciar", action="store_true",

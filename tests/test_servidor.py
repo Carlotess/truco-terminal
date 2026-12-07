@@ -605,15 +605,15 @@ class TestDedicadoYAnuncio(unittest.TestCase):
         s.bind(("127.0.0.1", 0))
         puerto_udp = s.getsockname()[1]
         s.close()
-        sv = servidor(anunciar=True, puerto_anuncio=puerto_udp)
+        sv = servidor(anunciar=True, puerto_anuncio=puerto_udp, meta=18)
         try:
             buscar = lambda: red.buscar_salas(espera=0.4, puerto=puerto_udp, destinos=["127.0.0.1"])  # noqa: E731
             self.assertEqual(buscar(), [])
             a = red.ClienteRed("127.0.0.1", sv.puerto, "Ana", crear=True)
             a.conectar()
             salas = buscar()
-            self.assertEqual([(x["nombre"], x["puerto"], x["sala"]) for x in salas],
-                             [("Ana", sv.puerto, a.sala)])
+            self.assertEqual([(x["nombre"], x["puerto"], x["sala"], x.get("meta")) for x in salas],
+                             [("Ana", sv.puerto, a.sala, 18)])
             b = red.ClienteRed("127.0.0.1", sv.puerto, "Beto", sala=salas[0]["sala"])
             b.conectar()
             time.sleep(0.1)

@@ -332,6 +332,61 @@ class TestTerminalWindows(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 t.leer_tecla()
 
+    def test_flechas_extendidas_ucrt_con_kbhit_falso_tras_prefijo(self):
+        """Reproduce el bug real de UCRT en Windows: kbhit() devuelve False justo después
+        de leer '\\xe0'/'\\x00', pero getwch() entrega el segundo código ('H'/'P'/'K'/'M')."""
+        pendientes = []
+
+        def fake_kbhit():
+            return bool(pendientes) and pendientes[0][0]
+
+        def fake_getwch():
+            return pendientes.pop(0)[1]
+
+        fake_msvcrt = types.SimpleNamespace(kbhit=fake_kbhit, getwch=fake_getwch)
+        t = truco.Terminal(io.StringIO(), io.StringIO())
+        t.interactiva = True
+        t.tamano = lambda: (84, 45)
+        esperadas = {
+            "H": truco.ARRIBA,
+            "P": truco.ABAJO,
+            "K": truco.IZQUIERDA,
+            "M": truco.DERECHA,
+        }
+        with mock.patch.dict(sys.modules, {"msvcrt": fake_msvcrt}):
+            for prefijo in ("\xe0", "\x00"):
+                for codigo, esperado in esperadas.items():
+                    pendientes[:] = [(True, prefijo), (False, codigo)]
+                    self.assertEqual(t.leer_tecla(flechas=True), esperado, (prefijo, codigo))
+                    self.assertEqual(pendientes, [])
+            # Con flechas=False también consume el segundo código (no filtra 'M' como Mazo)
+            pendientes[:] = [(True, "\xe0"), (False, "M")]
+            self.assertEqual(t.leer_tecla(flechas=False), "")
+            self.assertEqual(pendientes, [])
+
+    def test_secuencias_vt_cuatro_flechas_y_esc_solo(self):
+        cola = []
+        fake_msvcrt = types.SimpleNamespace(
+            kbhit=lambda: bool(cola),
+            getwch=lambda: cola.pop(0),
+        )
+        t = truco.Terminal(io.StringIO(), io.StringIO())
+        t.interactiva = True
+        t.tamano = lambda: (84, 45)
+        with mock.patch.dict(sys.modules, {"msvcrt": fake_msvcrt}):
+            for seq, esperado in (
+                (["\x1b", "[", "A"], truco.ARRIBA),
+                (["\x1b", "[", "B"], truco.ABAJO),
+                (["\x1b", "[", "C"], truco.DERECHA),
+                (["\x1b", "[", "D"], truco.IZQUIERDA),
+                (["\x1b", "O", "C"], truco.DERECHA),
+                (["\x1b", "O", "D"], truco.IZQUIERDA),
+                (["\x1b"], truco.ESC),
+            ):
+                cola[:] = seq
+                self.assertEqual(t.leer_tecla(flechas=True), esperado, seq)
+                self.assertEqual(cola, [])
+
 
 @unittest.skipUnless(os.name == "nt", "tests específicos de audio Windows")
 class TestAudioWindows(unittest.TestCase):

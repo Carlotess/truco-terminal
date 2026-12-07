@@ -336,7 +336,10 @@ def validar_servidor(msg):
                 "nombre": limpiar_nombre(msg.get("nombre"))}
     if t == "sala":
         _exigir(msg.get("estado") in ("esperando", "lista"), "sala_estado")
-        return {"t": t, "estado": msg["estado"], "rival": limpiar_nombre(msg.get("rival"))}
+        res = {"t": t, "estado": msg["estado"], "rival": limpiar_nombre(msg.get("rival"))}
+        if _entero(msg.get("meta"), 1, 99):
+            res["meta"] = msg["meta"]
+        return res
     if t == "estado":
         _exigir(msg.get("tipo") in ("mano", "accion", "completo"), "estado_tipo")
         _exigir(_entero(msg.get("seq"), 0, 10 ** 9), "estado_seq")
@@ -509,8 +512,11 @@ def leer_anuncio(datos):
     principal = msg.get("ip")
     if not (isinstance(principal, str) and re.match(r"^[0-9.]{7,15}$", principal)):
         principal = None
-    return {"nombre": limpiar_nombre(msg.get("nombre")) or "Sala", "puerto": msg["puerto"],
-            "sala": _codigo_sala(msg["sala"]), "principal": principal}
+    res = {"nombre": limpiar_nombre(msg.get("nombre")) or "Sala", "puerto": msg["puerto"],
+           "sala": _codigo_sala(msg["sala"]), "principal": principal}
+    if _entero(msg.get("meta"), 1, 99):
+        res["meta"] = msg["meta"]
+    return res
 
 
 class Anunciador:
