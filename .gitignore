@@ -8,6 +8,9 @@ venv*/
 .cache/
 .pytest_cache/
 
+# Paquetes generados (portable / releases locales)
+dist/
+
 # Logs y archivos temporales
 *.log
 *.tmp
